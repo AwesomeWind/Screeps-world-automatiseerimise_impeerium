@@ -1,5 +1,8 @@
 # services 模块说明
 
+- `LocalSpawnPilotWindow` 是 shard3/W49N41 的单次原生 P1.4。只在固定 tick 接纳，从原请求签发起最多 16 小时。Bureau、Spawn 接纳和引擎调用共用当 tick 许可。旧选择字段维持为空。连续 checkpoint、终态和后续有效关闭事实独立留存，未知提交按原身份只读回。
+- 长窗模型、写入和分页证据分别测试。常规补员与既有 Spawn 回执协调不依赖采集；同名单位的次 tick 供能仍使用严格原生事件及双端库存。旧单房外部试点证据独立保留。
+
 - `LocalSpawnSupplyEvidence` 仅观察已启用的 shard3/W49N41 单房补员试点。init 在 Spawn 回执刷新后复制上个 tick 的转移与库存事实，cleanup 在核心工作后核对本 tick 的原生日志，写入独立观察 store。只留存同一出生请求的首份严格双端证据，最多 16 条／16,384 字符；CPU、写入异常、跨 tick 或撤权保守缺证。观察服务不发任务、不改预算、预留或启停。HTTP 审阅继续要求同轮版本、指纹、范围和真实 10,000 tick。
 
 - HomeEvidenceWindow Store v2的admission与可空window分离；根pending保存reserve/reject/admit/capture/seal/diagnostic候选。Persistence只做一次pending和一次final并精确读回，unknown不重写；查询优先报告pending，不把候选accepted/window当作已接纳。v1旧记录继续严格只读。

@@ -1,5 +1,7 @@
 # tests 模块说明
 
+- `local-spawn-pilot-window-{model,runtime,evidence,e2e}.cjs` 与 `scripts/tests/p14-native-window-*.test.mjs` 覆盖 P1.4 本房原生长窗。保持原 10k 跨度、16 小时、15 秒/10 tick。同一轮完成 tick、有效关闭和业务事实分开验收。第十轮真实封存文件只读使用，有缺口时仍为未覆盖。重置回归应清理服务 runtime 后 JSON 往返，断网回读替身不调用任何生产客户端。
+
 `home-evidence-admission-{model,facts,runtime}.cjs` 覆盖v2首次回执、首因冻结、gate/selection细项、CPU与CAS阶段、诊断封存、原期限和unknown不重放。reserved/global重建只可报告interrupted，不能重做admit；未持久证据丢失必须missing。重建测试须JSON往返并清运行时global，不以旧实例lastError代替Memory证明。原生引擎硬中断/global reset仍未验收。
 
 `home-evidence-window-{model,facts,runtime,report}.cjs` 覆盖独立自然观察窗：100观察tick/10分钟原截止、默认关闭、一次固定admission、4/16/200/128/32及UTF-16容量、pending/未知/JSON重载、原生不可枚举位置、T-1日志与双端库存、反向withdraw与相关并发。自然fixture只预置已有本房单位，使用真实Market/Miner/Hauler/Builder及ActionParser；队列在下一tick应用后生成simulated日志，不调用任何remote/native/economic submit/start。比较关闭/开启/写入故障的业务投影和动作完全一致。

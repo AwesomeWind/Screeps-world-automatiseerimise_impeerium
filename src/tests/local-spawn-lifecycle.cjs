@@ -2,11 +2,12 @@ const assert = require('node:assert/strict');
 const {before, test} = require('node:test');
 const {installGlobals, store} = require('./helpers/remote-mining-fixture.cjs');
 const {actorId, spawnId} = require('./helpers/local-spawn-supply-data.cjs');
+const {version, request: pilotRequest, fact: pilotFact} = require('./helpers/local-spawn-pilot-window-data.cjs');
 
 const roomName = 'W49N41';
 const quotaKey = 'hauler:W49N41:core';
 let EventBus, SpawnService, Bureau, RoomPhase, ResourceMarket, ActionParser;
-let LocalSpawnSupplyEvidence, assignTask;
+let LocalSpawnSupplyEvidence, LocalSpawnPilotWindow, advanceWindow, assignTask;
 
 before(async () => {
     installGlobals();
@@ -17,6 +18,8 @@ before(async () => {
     ({default: ResourceMarket} = await import('../services/ResourceMarketService.js'));
     ({default: ActionParser} = await import('../core/ActionParser.js'));
     ({default: LocalSpawnSupplyEvidence} = await import('../services/LocalSpawnSupplyEvidenceService.js'));
+    ({default: LocalSpawnPilotWindow} = await import('../services/LocalSpawnPilotWindowService.js'));
+    ({advanceWindow} = await import('../services/LocalSpawnPilotWindowModel.js'));
     ({assignTask} = await import('../core/TaskMetadata.js'));
 });
 
@@ -35,9 +38,13 @@ function world({pilot = true} = {}) {
             return this.result;
         }
     };
-    global.Game = {time: 2000, rooms: {[roomName]: room}, spawns: {Spawn1: spawn}, creeps: {}};
+    global.Game = {time: 2000, shard: {name: 'shard3'}, rooms: {[roomName]: room}, spawns: {Spawn1: spawn}, creeps: {}};
+    global.EmpireServicesVersion = version;
+    const issuedAtMs = Date.now();
     global.Memory = {creeps: {}, rooms: {[roomName]: {}}, empire: {control: {policy: {
-        spawnIntake: {localReplacementPilotRoom: pilot ? roomName : null}
+        spawnIntake: {localReplacementPilotRoom: null, localSpawnPilotWindowRequest: pilot ?
+            pilotRequest({activationAtTick: 2000, endsAtTick: 12001, preflightTick: 1999,
+                issuedAtMs, expiresAtMs: issuedAtMs + 57600000}) : null}
     }}}};
     global.RoomCache = {[roomName]: {sources: []}};
     global.RoomGovernor = {};
@@ -50,8 +57,26 @@ function world({pilot = true} = {}) {
     return {room, spawn, calls, service: new SpawnService('Spawn')};
 }
 
+function preparePermit() {
+    const intake = Memory.empire.control.policy.spawnIntake;
+    const retained = Memory.empire.observations?.localSpawnPilotWindow;
+    if (intake.localSpawnPilotWindowRequest && retained?.status === 'active' && retained.completedTicks === 0 &&
+        Game.time === retained.request.activationAtTick + 1) {
+        // Lifecycle tests advance only the spawn clock. The window's real main-loop
+        // checkpoint and phase validation have their own runtime tests.
+        Memory.empire.observations.localSpawnPilotWindow = advanceWindow(retained,
+            pilotFact(intake.localSpawnPilotWindowRequest, {completed:true}),
+            {tick:Game.time - 1, nowMs:Date.now(), version, shard:'shard3'});
+    }
+    new LocalSpawnPilotWindow('LocalSpawnPilotWindow', {readFacts() {
+        const intake = Memory.empire.control.policy.spawnIntake;
+        return pilotFact(intake.localSpawnPilotWindowRequest, {legacySelector: intake.localReplacementPilotRoom});
+    }}).analyze();
+}
+
 function offer() {
     new RoomPhase('RoomPhase').analyze();
+    preparePermit();
     new Bureau('SpawnBureau').analyze();
     const event = EventBus.topics.REQ_SPAWN.find(row => row.data.memory.quotaKey === quotaKey);
     assert.ok(event);
@@ -119,6 +144,7 @@ test('busy Spawn creates no receipt and the original event may use its expiry ti
     spawn.spawning = null;
     EventBus.beginTick();
     service.init();
+    preparePermit();
     EventBus.dispatch();
     service.run();
     assert.equal(calls.length, 1);
@@ -143,7 +169,7 @@ test('unknown call survives reset and blocks a fresh same-quota event through po
     assert.equal(Memory.empire.spawnRequestReceipts[request.id], undefined);
 
     Game.time++;
-    Memory.empire.control.policy.spawnIntake.localReplacementPilotRoom = null;
+    Memory.empire.control.policy.spawnIntake.localSpawnPilotWindowRequest = null;
     const restored = resetService();
     const replacement = offer();
     assert.notEqual(replacement.id, request.id);
@@ -170,7 +196,7 @@ test('known failure and revocation before call retain separate outcomes', () => 
     const restored = resetService();
     const revoked = offer();
     EventBus.dispatch();
-    Memory.empire.control.policy.spawnIntake.localReplacementPilotRoom = null;
+    Memory.empire.control.policy.spawnIntake.localSpawnPilotWindowRequest = null;
     restored.run();
     assert.equal(receipts()[revoked.id].state, 'not_called');
     assert.equal(calls.length, 1);
@@ -273,13 +299,14 @@ test('newborn replacement uses the real market and action path to restore Spawn 
     Game.shard = {name: 'shard3'};
     Game.cpu = {bucket: 10000, tickLimit: 500, getUsed: () => 10};
     global.EmpireServicesVersion = 'simulation';
-    const observer = new LocalSpawnSupplyEvidence('LocalSpawnSupplyEvidence');
+    const observer = new LocalSpawnSupplyEvidence('LocalSpawnSupplyEvidence', {readScope:() =>
+        ({room, tick:Game.time, version:'simulation', runId:'test-window', start:2000})});
     observer.init();
     const priorClear = creep.memory.lastTaskClear;
     assignTask(creep, {type: 'WITHDRAW', targetId: 'storage'});
     assert.equal(creep.memory.lastTaskClear, undefined);
     observer.cleanup();
-    const [record] = Memory.empire.observations.localSpawnSupply.records;
+    const [record] = global.LocalSpawnPilotSupplyCapture.records;
     assert.equal(record.birth.requestId, request.id);
     assert.equal(record.frame.tick, priorClear.tick + 1);
     assert.deepEqual(record.frame.transfers, [[actorId, spawnId, 100, RESOURCE_ENERGY]]);

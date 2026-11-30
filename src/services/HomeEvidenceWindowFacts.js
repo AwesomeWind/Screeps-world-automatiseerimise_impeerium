@@ -45,6 +45,12 @@ function retainedEconomicClosed(settings, state, clock) {
         integer(s.closureVerifiedAtTick) && s.closureVerifiedAtTick > s.closeAppliedAtTick && s.closureVerifiedAtTick < clock.tick;
 }
 
+export function retainedTrialEnvelopesClosed(remote, state, clock) {
+    return record(remote?.reconTrial) && record(remote?.economicTrial) &&
+        retainedReconClosed(remote.reconTrial, state?.reconTrials, clock) &&
+        retainedEconomicClosed(remote.economicTrial, state?.economicTrials, clock);
+}
+
 export function collectHomeObservationGate(clock, deps = {}) {
     return inspectHomeObservationGate(clock, deps).gate;
 }

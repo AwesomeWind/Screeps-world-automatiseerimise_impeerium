@@ -1,9 +1,10 @@
+import {permitsLocalSpawn} from './LocalSpawnPilotWindowService.js';
+
 const MAX_LOCAL_RECEIPTS = 200;
 const IN_FLIGHT = new Set(['admitted', 'calling', 'unknown', 'spawn_accepted', 'spawning']);
 
 export function isLocalSpawnPilotRoom(room) {
-    return room?.controller?.my === true &&
-        Memory.empire?.control?.policy?.spawnIntake?.localReplacementPilotRoom === room.name;
+    return permitsLocalSpawn(room);
 }
 
 export function isLocalReplacementRole(role) {
@@ -31,10 +32,10 @@ export function hasLocalSpawnInFlight(roomName, quotaKey) {
 
 export function admitLocalSpawn(event, name, spawnName, cost) {
     const {data} = event;
-    if (Memory.empire.localSpawnReceipts === undefined) Memory.empire.localSpawnReceipts = {};
+    if (!isLocalSpawnPilotRoom(Game.rooms[data.roomName])) return null;
     const rows = Memory.empire.localSpawnReceipts;
-    if (!rows || typeof rows !== 'object' || Array.isArray(rows) ||
-        Object.hasOwn(rows, event.id) || Object.keys(rows).length >= MAX_LOCAL_RECEIPTS) return null;
+    if (rows !== undefined && (!rows || typeof rows !== 'object' || Array.isArray(rows) ||
+        Object.hasOwn(rows, event.id) || Object.keys(rows).length >= MAX_LOCAL_RECEIPTS)) return null;
 
     const spawnTime = typeof CREEP_SPAWN_TIME === 'undefined' ? 3 : CREEP_SPAWN_TIME;
     const receipt = {
@@ -42,8 +43,10 @@ export function admitLocalSpawn(event, name, spawnName, cost) {
         name, spawnName, cost, state: 'admitted', admittedAt: Game.time, expireAt: event.expireAt,
         observeUntil: Game.time + data.body.length * spawnTime + 10
     };
-    rows[event.id] = receipt;
-    return rows[event.id] === receipt ? receipt : null;
+    if (!isLocalSpawnPilotRoom(Game.rooms[data.roomName]) || Memory.empire.localSpawnReceipts !== rows) return null;
+    if (rows === undefined) Memory.empire.localSpawnReceipts = {[event.id]:receipt};
+    else rows[event.id] = receipt;
+    return Memory.empire.localSpawnReceipts?.[event.id] === receipt ? receipt : null;
 }
 
 export function runLocalSpawn(receipt, call) {
@@ -57,6 +60,10 @@ export function runLocalSpawn(receipt, call) {
     receipt.callStartedAt = Game.time;
     receipt.state = 'calling';
     if (receipt.state !== 'calling' || receipt.callStartedAt !== Game.time) return {state: 'not_called'};
+    if (!isLocalSpawnPilotRoom(Game.rooms[receipt.roomName])) {
+        receipt.state = 'not_called';
+        return {state: receipt.state};
+    }
     let result;
     try {
         result = call();

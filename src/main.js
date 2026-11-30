@@ -29,6 +29,7 @@ import MarketService from './services/MarketService.js';
 import RemoteMiningService from './services/RemoteMiningService.js';
 import EmpireMetricsService from './services/EmpireMetricsService.js';
 import LocalSpawnSupplyEvidenceService from './services/LocalSpawnSupplyEvidenceService.js';
+import LocalSpawnPilotWindowService, {finishLocalSpawnPilotWindowTick} from './services/LocalSpawnPilotWindowService.js';
 import TrialEvidenceWindowService from './services/TrialEvidenceWindowService.js';
 import HomeEvidenceWindowService from './services/HomeEvidenceWindowService.js';
 
@@ -62,6 +63,7 @@ function createServices() {
         new NativeEconomicTrialOpsService('NativeEconomicTrialOps'),
         new RemoteEconomicTrialService('RemoteEconomicTrial'),
         new RemoteMiningService('RemoteMining'),
+        new LocalSpawnPilotWindowService('LocalSpawnPilotWindow'),
         new SpawnBureauService('SpawnBureau'),
         new SpawnService('Spawn'),
         new TaskGuardService('TaskGuard'),
@@ -131,4 +133,5 @@ export function loop() {
     });
     runServicePhase(services, 'cleanup');
     RuntimeTelemetry.finishTick();
+    finishLocalSpawnPilotWindowTick();
 }

@@ -40,10 +40,12 @@ function world() {
     };
     global.Memory = {empire: {control: {policy: {spawnIntake: {localReplacementPilotRoom: roomName}}},
         localSpawnReceipts: {[birth.requestId]: birth}}};
+    const readScope = () => Memory.empire.control.policy.spawnIntake.localReplacementPilotRoom === roomName &&
+        Game.shard.name === 'shard3' ? {room, version:global.EmpireServicesVersion, tick:Game.time, runId:'test-window', start:2000} : null;
     return {
-        observer: new Observer('LocalSpawnSupplyEvidence'), room, actor, spawn, birth, events,
+        observer: new Observer('LocalSpawnSupplyEvidence', {readScope}), room, actor, spawn, birth, events, readScope,
         addCpu: amount => { used += amount; }, reads: () => reads,
-        store: () => Memory.empire.observations?.localSpawnSupply
+        store: () => global.LocalSpawnPilotSupplyCapture ?? undefined
     };
 }
 
@@ -151,33 +153,26 @@ test('bounded_store_does_not_overwrite_on_fault', () => {
         })}
     ]) {
         const f = world();
-        Memory.empire.observations = {localSpawnSupply: current};
+        Memory.empire.observations = {localSpawnPilotWindowEvidence: {pages:{supply:{...current, runId:'test-window',version}}}};
         f.observer.init();
         f.observer.cleanup();
-        assert.equal(f.store(), current);
+        assert.equal(f.store(), undefined);
+        assert.deepEqual(Memory.empire.observations.localSpawnPilotWindowEvidence.pages.supply,
+            {...current, runId:'test-window',version});
     }
 });
 
-test('reset_preserves_first_record_and_failures_do_not_retry', () => {
-    for (const afterWrite of [false, true]) {
-        const f = world();
-        let stored;
-        let attempts = 0;
-        Memory.empire.observations = Object.defineProperty({}, 'localSpawnSupply', {
-            get: () => stored,
-            set(value) { attempts++; if (afterWrite) stored = value; throw Error('indeterminate'); }
-        });
-        f.observer.init();
-        assert.doesNotThrow(() => f.observer.cleanup());
-        f.observer.init();
-        f.observer.cleanup();
-        assert.equal(attempts, 1);
-        assert.equal(stored?.records.length ?? 0, afterWrite ? 1 : 0);
-        Memory.empire.observations = JSON.parse(JSON.stringify({localSpawnSupply: stored}));
-        Game.time++;
-        const next = new Observer('LocalSpawnSupplyEvidence');
-        next.init();
-        next.cleanup();
-        assert.deepEqual(f.store(), stored);
-    }
+test('legacy_store_is_immutable_and_a_reset_cannot_reuse_staged_supply', () => {
+    const f = world();
+    const historical = {schemaVersion:1, records:[]};
+    Memory.empire.observations = Object.freeze({localSpawnSupply: historical});
+    f.observer.init();
+    f.observer.cleanup();
+    assert.deepEqual(f.store().records, [supplyRecord()]);
+    assert.equal(Memory.empire.observations.localSpawnSupply, historical);
+    Game.time++;
+    const next = new Observer('LocalSpawnSupplyEvidence', {readScope:f.readScope});
+    next.init();
+    next.cleanup();
+    assert.equal(f.store(), undefined);
 });

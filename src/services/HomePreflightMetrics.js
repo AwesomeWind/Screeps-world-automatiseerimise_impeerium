@@ -1,3 +1,5 @@
+import {permitsLocalSpawn} from './LocalSpawnPilotWindowService.js';
+
 // P1.4 reads one fixed home through the existing low-frequency room metrics.
 const HOME_ROOM = 'W49N41';
 const HOME_SHARD = 'shard3';
@@ -30,7 +32,7 @@ function permissionsFor(control, tick) {
     const roomConfigs = Object.values(configs);
     if (!boolean(remote?.enabled) || roomConfigs.some(config => !boolean(config?.enabled))) return null;
     const permissions = {
-        localPilot: policy.spawnIntake?.localReplacementPilotRoom != null,
+        localPilot: policy.spawnIntake?.localReplacementPilotRoom != null || permitsLocalSpawn(Game.rooms?.[HOME_ROOM]),
         remoteMining: remote.enabled || roomConfigs.some(config => config.enabled),
         reconDeparture,
         economicDeparture,

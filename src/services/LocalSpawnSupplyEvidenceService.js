@@ -1,4 +1,5 @@
 import BaseService from '../core/BaseService.js';
+import {supplyObservationRequest} from './LocalSpawnPilotWindowService.js';
 import {
     LOCAL_SUPPLY_BIRTH_FIELDS, LOCAL_SUPPLY_LIMITS, LOCAL_SUPPLY_ROOM, LOCAL_SUPPLY_SHARD,
     validateLocalSupplyBirth, validateLocalSpawnSupplyRecord, validateLocalSpawnSupplyStore
@@ -9,15 +10,13 @@ const CPU_RESERVE = 5;
 const MIN_BUCKET = 5000;
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const safeAmount = value => Number.isSafeInteger(value) && value >= 0;
-const selected = () => Memory.empire?.control?.policy?.spawnIntake?.localReplacementPilotRoom === LOCAL_SUPPLY_ROOM;
-
-function scope() {
-    if (!selected() ||
-        Game.shard?.name !== LOCAL_SUPPLY_SHARD || !Number.isSafeInteger(Game.time)) return null;
+function scope(preview) {
+    const request = supplyObservationRequest(preview);
+    if (!request || Game.shard?.name !== LOCAL_SUPPLY_SHARD || !Number.isSafeInteger(Game.time)) return null;
     const room = Game.rooms?.[LOCAL_SUPPLY_ROOM];
     const version = global.EmpireServicesVersion;
     return room?.controller?.my === true && typeof version === 'string' && version.length > 0 &&
-        version.length <= 128 ? {room, version, tick: Game.time} : null;
+        version.length <= 128 ? {room, version, tick:Game.time, runId:request.runId, start:request.activationAtTick} : null;
 }
 
 function budget(prior = 0) {
@@ -84,26 +83,24 @@ function transferEvents(events, check) {
     return transfers;
 }
 
-function persist(records, observations, check) {
-    if (observations === undefined) {
-        if (check() !== null) Memory.empire.observations = {localSpawnSupply: {schemaVersion: 1, records}};
-    } else if (check() !== null) {
-        observations.localSpawnSupply = {schemaVersion: 1, records};
-    }
-}
-
 export default class LocalSpawnSupplyEvidenceService extends BaseService {
+    constructor(name, {readScope = scope} = {}) {
+        super(name);
+        this.readScope = readScope;
+    }
+
     init() {
         try {
             if (this.lastTick >= Game.time) return;
             this.lastTick = Game.time;
             this.pending = null;
-            if (!selected()) return;
+            global.LocalSpawnPilotSupplyCapture = null;
+            const current = this.readScope(true);
+            if (!current) return;
             const check = budget();
             if (!check) return;
-            const current = scope();
             const receipts = Memory.empire.localSpawnReceipts;
-            if (!current || !record(receipts)) return;
+            if (!record(receipts)) return;
 
             const candidates = [];
             let inspected = 0;
@@ -111,13 +108,13 @@ export default class LocalSpawnSupplyEvidenceService extends BaseService {
                 if (!Object.hasOwn(receipts, requestId)) continue;
                 if (++inspected > LOCAL_SUPPLY_LIMITS.receipts || check() === null) return;
                 const birth = receipts[requestId];
-                if (birth?.requestId !== requestId) continue;
+                if (birth?.requestId !== requestId || birth.admittedAt < current.start) continue;
                 const candidate = candidateFor(birth, current.tick);
                 if (candidate) candidates.push(candidate);
             }
             const elapsed = check();
             if (elapsed !== null && candidates.length) {
-                this.pending = {tick: current.tick, version: current.version, elapsed, candidates};
+                this.pending = {tick:current.tick, version:current.version, runId:current.runId, elapsed, candidates};
             }
         } catch {
             // Optional evidence cannot interrupt room initialization.
@@ -131,15 +128,15 @@ export default class LocalSpawnSupplyEvidenceService extends BaseService {
         if (!pending) return;
 
         try {
-            if (Game.time !== pending.tick || !selected()) return;
+            if (Game.time !== pending.tick) return;
             const check = budget(pending.elapsed);
             if (!check) return;
-            const current = scope();
-            if (!current || current.version !== pending.version) return;
-            const observations = Memory.empire.observations;
-            if (observations !== undefined && !record(observations)) return;
-            const saved = observations?.localSpawnSupply;
-            if (saved !== undefined && !validateLocalSpawnSupplyStore(saved)) return;
+            const current = this.readScope(false);
+            if (!current || current.version !== pending.version || current.runId !== pending.runId) return;
+            const archive = Memory.empire.observations?.localSpawnPilotWindowEvidence;
+            const saved = archive?.pages?.supply;
+            if (saved !== undefined && (saved.runId !== current.runId || saved.version !== current.version ||
+                !validateLocalSpawnSupplyStore({schemaVersion:saved.schemaVersion, records:saved.records}))) return;
             const records = saved ? saved.records.slice() : [];
             if (records.length >= LOCAL_SUPPLY_LIMITS.records) return;
             const known = new Set(records.map(row => row.birth.requestId));
@@ -167,10 +164,10 @@ export default class LocalSpawnSupplyEvidenceService extends BaseService {
                 }
             }
             if (records.length === priorLength) return;
-            const finalScope = scope();
+            const finalScope = this.readScope(false);
             if (!finalScope || finalScope.tick !== pending.tick || finalScope.version !== pending.version ||
-                Memory.empire.observations !== observations || observations?.localSpawnSupply !== saved) return;
-            persist(records, observations, check);
+                finalScope.runId !== pending.runId || check() === null) return;
+            global.LocalSpawnPilotSupplyCapture = {runId:pending.runId, tick:pending.tick, records:records.slice(priorLength)};
         } catch {
             // A failed or indeterminate write is never retried for this tick.
         }
