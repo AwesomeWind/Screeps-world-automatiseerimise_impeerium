@@ -1,19 +1,76 @@
 const tile = (x, y) => x * 50 + y;
 const distance = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
 
-function design(ctx) {
-    const { room, structures, sources, minerals } = ctx;
+const padTypes = new Set(['spawn', 'extension', 'tower', 'storage', 'terminal', 'factory']);
+
+function indexOccupants(ctx) {
+    const occupied = new Map();
+    for (const obj of [...ctx.structures, ...ctx.sites]) {
+        const key = tile(obj.pos.x, obj.pos.y);
+        if (!occupied.has(key)) occupied.set(key, []);
+        occupied.get(key).push(obj.structureType);
+    }
+    return occupied;
+}
+
+function fits(type, occupants) {
+    if (!occupants || occupants.includes(type)) return true;
+    if (type === 'rampart') return !occupants.includes('constructedWall');
+    return occupants.every(
+        (other) =>
+            other === 'rampart' ||
+            (type === 'road' && other === 'container') ||
+            (type === 'container' && other === 'road')
+    );
+}
+
+function byDistance(center) {
+    return (a, b) => distance(a, center) - distance(b, center) || a.y - b.y || a.x - b.x;
+}
+
+function buildPad(p, center, natural) {
+    return ((p.x + p.y - center.x - center.y) & 1) === 0 && natural.every((o) => distance(o.pos, p) > 1);
+}
+
+// Reuse the saved plan. Relocate only blocked general-purpose pads and their protective ramparts.
+function repairPads(ctx, cells, occupied) {
+    const blocked = cells.filter((c) => padTypes.has(c.type) && !fits(c.type, occupied.get(tile(c.x, c.y))));
+    if (!blocked.length) return;
+    const center = ctx.spawns[0]?.pos || cells.find((c) => c.type === 'spawn') || ctx.room.controller.pos;
+    const terrain = ctx.room.getTerrain();
+    const natural = [ctx.room.controller, ...ctx.sources, ...ctx.minerals];
+    const reserved = new Set(cells.map((c) => tile(c.x, c.y)));
+    const pads = [];
+    for (let x = 3; x < 47; x++)
+        for (let y = 3; y < 47; y++) {
+            if (
+                !reserved.has(tile(x, y)) &&
+                !(terrain.get(x, y) & TERRAIN_MASK_WALL) &&
+                buildPad({ x, y }, center, natural)
+            )
+                pads.push({ x, y });
+        }
+    pads.sort(byDistance(center));
+    for (const c of blocked) {
+        const dest = pads.find(
+            (p) => !reserved.has(tile(p.x, p.y)) && fits(c.type, occupied.get(tile(p.x, p.y)))
+        );
+        if (!dest) continue;
+        const cover = cells.find((p) => p.type === 'rampart' && p.x === c.x && p.y === c.y);
+        if (cover) Object.assign(cover, dest);
+        Object.assign(c, dest);
+        reserved.add(tile(dest.x, dest.y));
+    }
+}
+
+function design(ctx, occupied) {
+    const { room, sources, minerals } = ctx;
     const terrain = room.getTerrain();
     const cells = [],
         used = new Map(),
         blocked = new Set();
     const natural = [room.controller, ...sources, ...minerals];
     for (const obj of natural) blocked.add(tile(obj.pos.x, obj.pos.y));
-    const occupied = new Map();
-    for (const obj of [...structures, ...ctx.sites]) {
-        if (!['road', 'rampart'].includes(obj.structureType))
-            occupied.set(tile(obj.pos.x, obj.pos.y), obj.structureType);
-    }
     const legal = (x, y) =>
         x >= 2 &&
         y >= 2 &&
@@ -23,7 +80,7 @@ function design(ctx) {
         !blocked.has(tile(x, y));
     function place(type, x, y) {
         const key = tile(x, y);
-        if (!legal(x, y) || used.has(key) || (occupied.has(key) && occupied.get(key) !== type)) return false;
+        if (!legal(x, y) || used.has(key) || !fits(type, occupied.get(key))) return false;
         used.set(key, type);
         cells.push({ type, x, y });
         return true;
@@ -47,7 +104,7 @@ function design(ctx) {
             )[0];
     if (!center) return { cells };
     place('spawn', center.x, center.y);
-    candidates.sort((a, b) => distance(a, center) - distance(b, center) || a.y - b.y || a.x - b.x);
+    candidates.sort(byDistance(center));
     const near = (obj) => candidates.filter((p) => distance(p, obj.pos) === 1);
     for (const s of [...sources, ...minerals]) {
         for (const p of near(s)) if (place('container', p.x, p.y)) break;
@@ -82,16 +139,17 @@ function design(ctx) {
     for (const p of candidates) {
         const slots = labOffsets.map(([dx, dy]) => ({ x: p.x + dx, y: p.y + dy }));
         if (
-            !slots.every((q) => legal(q.x, q.y) && !used.has(tile(q.x, q.y)) && !occupied.has(tile(q.x, q.y)))
+            !slots.every(
+                (q) =>
+                    legal(q.x, q.y) && !used.has(tile(q.x, q.y)) && fits('lab', occupied.get(tile(q.x, q.y)))
+            )
         )
             continue;
         for (const q of slots) place('lab', q.x, q.y);
         break;
     }
     // Alternate building pads and diagonal travel lanes; keep an open approach to work positions.
-    const pads = candidates.filter(
-        (p) => ((p.x + p.y - center.x - center.y) & 1) === 0 && natural.every((o) => distance(o.pos, p) > 1)
-    );
+    const pads = candidates.filter((p) => buildPad(p, center, natural));
     for (const [type, count] of [
         ['tower', 1],
         ['extension', 5],
@@ -144,11 +202,14 @@ function recordTraffic(ctx) {
 export function planCity(ctx) {
     const { memory, room, policy } = ctx;
     const traffic = recordTraffic(ctx);
-    if (!memory.layout) memory.layout = design(ctx);
-    if (memory.planning && Game.time - memory.planning.tick < 25) {
+    if (memory.layout && memory.planning && Game.time - memory.planning.tick < 25) {
         ctx.summary.planning = memory.planning;
         return;
     }
+    const occupied = indexOccupants(ctx);
+    if (!memory.layout) memory.layout = design(ctx, occupied);
+    else repairPads(ctx, memory.layout.cells, occupied);
+    const siteTiles = new Set(ctx.sites.map((s) => tile(s.pos.x, s.pos.y)));
     const counts = {};
     for (const obj of [...ctx.structures, ...ctx.sites]) {
         if (obj.my || ['container', 'road'].includes(obj.structureType))
@@ -163,7 +224,7 @@ export function planCity(ctx) {
             delete traffic[key];
             continue;
         }
-        if (entry.visits >= 8 && !roadPads.has(Number(key))) {
+        if (entry.visits >= 8 && !roadPads.has(Number(key)) && fits('road', occupied.get(Number(key)))) {
             extra.push({ type: 'road', x: Math.floor(key / 50), y: key % 50 });
         }
     }
@@ -174,18 +235,17 @@ export function planCity(ctx) {
     for (const c of cells) {
         const allowed = CONTROLLER_STRUCTURES[c.type]?.[room.controller.level] || 0;
         if ((counts[c.type] || 0) >= allowed) continue;
-        const occupants = [
-            ...room.lookForAt(LOOK_STRUCTURES, c.x, c.y),
-            ...room.lookForAt(LOOK_CONSTRUCTION_SITES, c.x, c.y)
-        ];
-        if (occupants.some((s) => s.structureType === c.type)) continue;
-        if (occupants.some((s) => c.type !== 'rampart' && s.structureType !== 'rampart')) {
+        const key = tile(c.x, c.y);
+        const occupants = occupied.get(key);
+        if (occupants?.includes(c.type)) continue;
+        if (!fits(c.type, occupants)) {
             if (report.conflicts.length < 12) report.conflicts.push(c);
             continue;
         }
-        if (report.placed + ctx.sites.length >= limit) continue;
+        if (report.placed + ctx.sites.length >= limit || siteTiles.has(key)) continue;
         const code = room.createConstructionSite(c.x, c.y, c.type);
         if (code === OK) {
+            siteTiles.add(key);
             counts[c.type] = (counts[c.type] || 0) + 1;
             report.placed++;
         } else if (code === -8) break;
