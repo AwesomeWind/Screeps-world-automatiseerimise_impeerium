@@ -13,7 +13,9 @@
     "push:watch": "rollup -cw --environment DEST:main",
     "local": "rollup -c --environment DEST:local",
     "local:watch": "rollup -cw --environment DEST:local",
-    "test": "node src/tests/smoke.cjs && node src/tests/room-governor.cjs"
+    "build:colony": "rollup colony/main.js --format cjs --file build/colony/main.js",
+    "test:colony": "node colony/test/economy.mjs && node colony/test/city.mjs && node colony/test/operations.mjs && node colony/test/industry.mjs && node colony/test/boundaries.mjs",
+    "test": "node src/tests/smoke.cjs && node src/tests/room-governor.cjs && npm run test:colony"
   },
   "repository": {
     "type": "git",

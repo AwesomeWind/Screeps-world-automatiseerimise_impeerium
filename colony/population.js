@@ -1,0 +1,131 @@
+import BodyBuilder from '../src/core/BodyBuilder.js';
+
+const profiles = {
+    worker: 'mobile_builder',
+    pioneer: 'mobile_builder',
+    miner: 'link_miner',
+    hauler: 'hauler',
+    courier: 'hauler',
+    prospector: 'link_miner',
+    scout: 'scout',
+    reserver: 'reserver',
+    claimer: 'reserver',
+    guard: 'melee_defender',
+    raider: 'melee_defender',
+    driller: 'link_miner'
+};
+
+function inferRole(creep) {
+    const has = (type) => creep.getActiveBodyparts(type) > 0;
+    if (has(ATTACK) || has(RANGED_ATTACK) || has(HEAL)) return 'guard';
+    if (has(CLAIM)) return 'reserver';
+    if (has(WORK)) return !has(CARRY) || creep.memory.role === 'miner' ? 'miner' : 'worker';
+    return has(CARRY) ? 'hauler' : 'scout';
+}
+
+export function canServe(creep, role) {
+    const has = (part) => creep.getActiveBodyparts(part) > 0;
+    if (!has(MOVE)) return false;
+    switch (role) {
+        case 'worker':
+        case 'pioneer':
+            return has(WORK) && has(CARRY);
+        case 'miner':
+        case 'prospector':
+        case 'driller':
+            return has(WORK);
+        case 'hauler':
+        case 'courier':
+            return has(CARRY);
+        case 'guard':
+        case 'raider':
+            return has(ATTACK) || has(RANGED_ATTACK);
+        case 'claimer':
+        case 'reserver':
+            return has(CLAIM);
+        default:
+            return true;
+    }
+}
+
+export function adopt(creep, owned) {
+    if (owned.includes(creep.memory.colony?.home)) return creep.memory.colony;
+    const candidates = [creep.memory.homeRoom, creep.memory.spawnRoom, creep.room.name];
+    let home = candidates.find((name) => owned.includes(name));
+    if (!home)
+        home = owned
+            .slice()
+            .sort(
+                (a, b) =>
+                    Game.map.getRoomLinearDistance(creep.room.name, a) -
+                    Game.map.getRoomLinearDistance(creep.room.name, b)
+            )[0];
+    if (home) creep.memory.colony = { role: inferRole(creep), home };
+    return creep.memory.colony;
+}
+
+export class Population {
+    constructor(context) {
+        this.ctx = context;
+        this.queue = [];
+    }
+    need(role, count, priority, reason, details = {}) {
+        const { members, room } = this.ctx;
+        const travel = details.operation ? 65 : 12;
+        const ready = members.filter((c) => {
+            const m = c.memory.colony;
+            return (
+                m.role === role &&
+                m.operation === details.operation &&
+                (!details.source || m.source === details.source) &&
+                (c.spawning || (canServe(c, role) && c.ticksToLive > travel + c.body.length * 3))
+            );
+        }).length;
+        const pending = (this.ctx.memory.pending || []).filter(
+            (p) =>
+                !Game.creeps[p.name] &&
+                p.until >= Game.time &&
+                p.role === role &&
+                p.operation === details.operation &&
+                (!details.source || p.source === details.source)
+        ).length;
+        const queued = this.queue.filter(
+            (r) => r.role === role && r.operation === details.operation && r.source === details.source
+        ).length;
+        const missing = Math.min(this.ctx.spawns.length, count - ready - pending - queued);
+        for (let i = 0; i < missing; i++)
+            this.queue.push({ role, priority, reason, home: room.name, ...details });
+    }
+    spawn() {
+        const { room, summary, memory } = this.ctx;
+        const spawns = this.ctx.spawns.filter((s) => !s.spawning);
+        let budget = room.energyAvailable;
+        memory.pending = (memory.pending || []).filter((p) => !Game.creeps[p.name] && p.until >= Game.time);
+        this.queue.sort((a, b) => b.priority - a.priority);
+        summary.spawn = this.queue.length
+            ? { ...this.queue[0], state: spawns.length ? 'waiting_energy' : 'waiting_spawn' }
+            : { state: 'staffed' };
+        for (const spawn of spawns) {
+            const req = this.queue.shift();
+            if (!req) break;
+            const emergency = req.priority >= 95;
+            const capacity = emergency ? budget : room.energyCapacityAvailable;
+            const profile = emergency && req.role === 'hauler' ? 'emergency_hauler' : profiles[req.role];
+            const kit = BodyBuilder.build(req.role, room, { bodyProfile: profile, energyCapacity: capacity });
+            if (!kit.body.length || kit.cost > budget) break;
+            const name = [req.role, spawn.id, Game.time].join('-');
+            const { priority, reason, ...assignment } = req;
+            const code = spawn.spawnCreep(kit.body, name, { memory: { colony: assignment } });
+            summary.spawn = {
+                role: req.role,
+                reason,
+                result: code,
+                state: code === OK ? 'spawning' : 'rejected'
+            };
+            if (code === OK) {
+                budget -= kit.cost;
+                memory.pending.push({ ...assignment, name, until: Game.time + kit.body.length * 3 + 1 });
+            }
+        }
+    }
+}

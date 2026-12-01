@@ -1,0 +1,290 @@
+import { act, amount, free, nearest } from './logistics.js';
+
+const objectives = (room) =>
+    room.find(FIND_HOSTILE_STRUCTURES).filter((s) => s.hits > 0 && s.structureType !== STRUCTURE_CONTROLLER);
+
+function travel(creep, name) {
+    return creep.moveTo(new RoomPosition(25, 25, name), { reusePath: 15, range: 15, maxRooms: 2 });
+}
+function mark(op, status, reason) {
+    if (op.status !== status || op.reason !== reason) op.changed = Game.time;
+    Object.assign(op, { status, reason });
+}
+
+export class Expeditions {
+    constructor(state, contexts) {
+        this.state = state;
+        this.contexts = contexts;
+        this.owned = new Set(contexts.map((c) => c.room.name));
+        for (const op of Object.values(state.operations))
+            if (!this.owned.has(op.home)) mark(op, 'paused', 'lost_home');
+        this.names = new Set();
+        for (const ctx of contexts)
+            for (const name of Object.values(Game.map.describeExits(ctx.room.name) || {}))
+                this.names.add(name);
+        for (const name of this.names) {
+            const room = Game.rooms[name];
+            if (!room) continue;
+            const old = state.intel[name] || {};
+            const enemies = room.find(FIND_HOSTILE_CREEPS);
+            state.intel[name] = {
+                seen: Game.time,
+                owner: room.controller?.owner?.username || null,
+                my: !!room.controller?.my,
+                reservation: room.controller?.reservation?.username || null,
+                reservedFor: room.controller?.reservation?.ticksToEnd || 0,
+                sources: room.find(FIND_SOURCES).map((s) => s.id),
+                controller: !!room.controller,
+                unsafe: enemies.length > 0,
+                objectives:
+                    enemies.length +
+                    (room.controller?.owner && !room.controller.my ? objectives(room).length : 0),
+                dangerUntil: enemies.length ? Game.time + 50 : old.dangerUntil || 0
+            };
+        }
+    }
+    plan(ctx) {
+        const { intel, operations } = this.state;
+        const home = ctx.room.name;
+        const neighbors = Object.values(Game.map.describeExits(home) || {}).filter(Boolean);
+        const username = ctx.room.controller.owner?.username;
+        const local = () => Object.values(operations).filter((o) => o.home === home);
+        const occupied = (name, kind) =>
+            Object.values(operations).some(
+                (o) => o.home !== home && o.target === name && o.status === 'active' && o.kind === kind
+            );
+        const choose = (kind, names, limit, reason) => {
+            const candidates =
+                kind === 'scout' || ctx.canInvest
+                    ? names
+                    : names.filter((name) => operations[[home, kind, name].join('/')]?.status === 'active');
+            for (const name of candidates.slice(0, limit)) {
+                const id = [home, kind, name].join('/');
+                const op = (operations[id] ||= { id, home, kind, target: name, created: Game.time });
+                mark(op, 'active', reason);
+                selected.add(id);
+            }
+        };
+        const selected = new Set();
+        const safe = neighbors
+            .filter((name) => {
+                const i = intel[name];
+                return (
+                    i &&
+                    Game.time - i.seen < 1000 &&
+                    i.controller &&
+                    !i.owner &&
+                    (!i.reservation || i.reservation === username) &&
+                    !i.unsafe &&
+                    i.dangerUntil <= Game.time &&
+                    i.sources.length
+                );
+            })
+            .sort((a, b) => intel[b].sources.length - intel[a].sources.length || a.localeCompare(b));
+        const canMaintain =
+            ctx.summary.health === 'stable' &&
+            ctx.energy >= ctx.policy.reserveEnergy &&
+            ctx.summary.reason !== 'haul_backlog';
+        if (ctx.canInvest || canMaintain) {
+            const colonies = local()
+                .filter(
+                    (o) =>
+                        o.kind === 'colony' &&
+                        this.owned.has(o.target) &&
+                        !(intel[o.target]?.dangerUntil > Game.time) &&
+                        !this.contexts.find((c) => c.room.name === o.target)?.spawns.length
+                )
+                .map((o) => o.target);
+            const others = Object.values(operations).filter(
+                (o) => o.home !== home && o.kind === 'colony' && o.status === 'active'
+            );
+            const otherClaims = others.filter((o) => !this.owned.has(o.target)).length;
+            const newClaims =
+                ctx.room.energyCapacityAvailable < 650
+                    ? []
+                    : safe
+                          .filter((n) => !occupied(n, 'colony') && !occupied(n, 'remote'))
+                          .slice(0, Math.max(0, Game.gcl.level - this.owned.size - otherClaims));
+            choose(
+                'colony',
+                [...colonies, ...newClaims],
+                Math.max(0, ctx.policy.colonyLimit - others.length),
+                'colonization'
+            );
+            const targets = new Set([...selected].map((id) => operations[id].target));
+            choose(
+                'remote',
+                safe.filter((n) => !targets.has(n) && !occupied(n, 'remote') && !occupied(n, 'colony')),
+                ctx.policy.remoteLimit,
+                'remote_income'
+            );
+            choose(
+                'raid',
+                neighbors.filter(
+                    (n) =>
+                        intel[n]?.owner &&
+                        !intel[n].my &&
+                        intel[n].objectives &&
+                        !occupied(n, 'raid') &&
+                        Game.time - intel[n].seen < 1000
+                ),
+                ctx.policy.raidLimit,
+                'hostile_room'
+            );
+        }
+        if (ctx.policy.scout && ctx.summary.health === 'stable') {
+            const unseen = neighbors
+                .filter(
+                    (n) =>
+                        !this.owned.has(n) &&
+                        (!intel[n] || intel[n].unsafe || Game.time - intel[n].seen > 100) &&
+                        !(intel[n]?.dangerUntil > Game.time)
+                )
+                .sort((a, b) => (intel[a]?.seen || 0) - (intel[b]?.seen || 0));
+            choose('scout', unseen, 1, 'refresh_intel');
+        }
+        for (const op of local()) {
+            if (!selected.has(op.id)) {
+                if (
+                    op.kind === 'colony' &&
+                    this.contexts.some((c) => c.room.name === op.target && c.spawns.length)
+                )
+                    mark(op, 'complete', 'spawn_online');
+                else if (
+                    op.kind === 'raid' &&
+                    intel[op.target]?.seen === Game.time &&
+                    !intel[op.target].objectives
+                )
+                    mark(op, 'complete', 'target_clear');
+                else if (op.kind === 'scout' && intel[op.target]?.seen === Game.time)
+                    mark(op, 'complete', 'observed');
+                else
+                    mark(
+                        op,
+                        'paused',
+                        !ctx.canInvest
+                            ? ctx.summary.reason
+                            : intel[op.target]?.unsafe || intel[op.target]?.dangerUntil > Game.time
+                              ? 'route_threat'
+                              : 'policy_or_target'
+                    );
+                continue;
+            }
+            if (!ctx.canInvest && op.kind !== 'scout') continue;
+            const need = (role, n, p, reason, options) =>
+                ctx.population.need(role, n, p, reason, { operation: op.id, ...options });
+            if (op.kind === 'scout') need('scout', 1, 34, 'scout_route');
+            if (op.kind === 'raid') need('raider', Math.max(1, ctx.policy.defenders), 60, 'raid_force');
+            if (op.kind === 'colony') {
+                if (!intel[op.target]?.my) need('claimer', 1, 48, 'claim_controller');
+                else need('pioneer', 2, 52, 'establish_spawn');
+            }
+            if (op.kind === 'remote') {
+                for (const source of intel[op.target].sources)
+                    need('prospector', 1, 46, 'remote_source', { source });
+                need('courier', Math.max(1, intel[op.target].sources.length), 47, 'remote_transport');
+                if (ctx.room.energyCapacityAvailable >= 650 && intel[op.target].reservedFor < 1000)
+                    need('reserver', 1, 38, 'reserve_remote');
+            }
+        }
+        ctx.summary.operations = local().map(({ kind, target, status, reason }) => ({
+            kind,
+            target,
+            status,
+            reason
+        }));
+    }
+    run(creep, ctx) {
+        const m = creep.memory.colony,
+            op = this.state.operations[m.operation];
+        const atHome = creep.room.name === ctx.room.name;
+        if (!op || op.status !== 'active') {
+            const { x, y } = creep.pos;
+            const onExit = x === 0 || y === 0 || x === 49 || y === 49;
+            const observing =
+                op?.kind === 'scout' &&
+                ctx.policy.scout &&
+                ctx.summary.health === 'stable' &&
+                creep.room.name === op.target &&
+                !this.state.intel[op.target]?.unsafe;
+            if (observing || (atHome && onExit)) {
+                if (onExit)
+                    creep.moveTo(new RoomPosition(25, 25, creep.room.name), {
+                        range: 18,
+                        reusePath: 3,
+                        maxRooms: 1
+                    });
+                return;
+            }
+            if (!atHome) return travel(creep, ctx.room.name);
+            if (amount(creep)) return ctx.hauler(creep);
+            if (m.role === 'pioneer' || m.role === 'prospector') return ctx.worker(creep);
+            if (m.role === 'raider') return ctx.guard(creep, nearest(creep, ctx.hostiles));
+            return;
+        }
+        if (m.role === 'courier') {
+            if (!amount(creep)) m.returning = false;
+            if (!free(creep, RESOURCE_ENERGY)) m.returning = true;
+            if (m.returning) {
+                if (!atHome) return travel(creep, ctx.room.name);
+                const dest =
+                    ctx.fillTarget(creep) || ctx.stock.find((s) => ctx.freight.space(s, RESOURCE_ENERGY) > 0);
+                if (dest) ctx.freight.deliver(creep, dest, RESOURCE_ENERGY);
+                return;
+            }
+        }
+        if (creep.room.name !== op.target) return travel(creep, op.target);
+        const room = creep.room;
+        switch (m.role) {
+            case 'claimer':
+                if (!room.controller?.my) act(creep, 'claimController', room.controller);
+                break;
+            case 'reserver':
+                act(creep, 'reserveController', room.controller);
+                break;
+            case 'pioneer': {
+                const colony = this.contexts.find((c) => c.room.name === room.name);
+                if (colony) colony.worker(creep);
+                break;
+            }
+            case 'raider': {
+                const enemy =
+                    nearest(creep, room.find(FIND_HOSTILE_CREEPS)) || nearest(creep, objectives(room));
+                ctx.guard(creep, enemy);
+                break;
+            }
+            case 'prospector':
+                if (amount(creep) && !free(creep, RESOURCE_ENERGY)) creep.drop(RESOURCE_ENERGY);
+                else act(creep, 'harvest', Game.getObjectById(m.source));
+                break;
+            case 'courier': {
+                const drops = room
+                    .find(FIND_DROPPED_RESOURCES)
+                    .filter(
+                        (d) =>
+                            d.resourceType === RESOURCE_ENERGY && ctx.freight.supply(d, RESOURCE_ENERGY) > 0
+                    );
+                const from =
+                    nearest(creep, drops) ||
+                    nearest(
+                        creep,
+                        room
+                            .find(FIND_STRUCTURES)
+                            .filter(
+                                (s) =>
+                                    s.structureType === STRUCTURE_CONTAINER &&
+                                    ctx.freight.supply(s, RESOURCE_ENERGY) > 0
+                            )
+                    );
+                if (from) ctx.freight.collect(creep, from, RESOURCE_ENERGY);
+                else if (amount(creep)) m.returning = true;
+                else {
+                    const source = nearest(creep, room.find(FIND_SOURCES));
+                    if (source && creep.pos.getRangeTo(source) > 3)
+                        creep.moveTo(source, { range: 3, reusePath: 12 });
+                }
+                break;
+            }
+        }
+    }
+}

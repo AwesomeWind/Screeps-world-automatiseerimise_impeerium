@@ -1,0 +1,285 @@
+import { Freight, act, amount, free, nearest } from './logistics.js';
+import { Population, canServe } from './population.js';
+
+export class RoomEconomy {
+    constructor(room, members, policy, memory) {
+        Object.assign(this, { room, members, policy, memory });
+        this.structures = room.find(FIND_STRUCTURES);
+        this.owned = this.structures.filter((s) => s.my && (!s.isActive || s.isActive()));
+        this.spawns = this.byType(STRUCTURE_SPAWN);
+        this.sources = room.find(FIND_SOURCES);
+        this.minerals = room.find(FIND_MINERALS);
+        this.sites = room.find(FIND_MY_CONSTRUCTION_SITES);
+        this.hostiles = room.find(FIND_HOSTILE_CREEPS);
+        this.bins = this.structures.filter((s) => s.structureType === STRUCTURE_CONTAINER);
+        this.loose = [
+            ...room.find(FIND_DROPPED_RESOURCES),
+            ...room.find(FIND_TOMBSTONES),
+            ...room.find(FIND_RUINS)
+        ];
+        this.stock = [room.storage, room.terminal].filter((s) => s && s.my && (!s.isActive || s.isActive()));
+        this.energy = this.stock.reduce((n, s) => n + amount(s), 0);
+        this.freight = new Freight(room, members);
+        this.population = new Population(this);
+        this.summary = { tick: Game.time, energy: this.energy };
+        this.assess();
+    }
+    byType(type) {
+        return this.owned.filter((s) => s.structureType === type);
+    }
+    residents(role) {
+        return this.members.filter(
+            (c) =>
+                !c.spawning &&
+                !c.memory.colony.operation &&
+                c.memory.colony.role === role &&
+                canServe(c, role)
+        );
+    }
+    assess() {
+        const { room, memory, summary } = this;
+        const miners = this.residents('miner');
+        const workers = this.residents('worker');
+        const carriers = this.residents('hauler');
+        const harvest = [...miners, ...workers].some((c) => c.getActiveBodyparts(WORK) > 0);
+        const transport = carriers.some((c) => c.getActiveBodyparts(CARRY) > 0);
+        const short = !harvest || !transport || !this.spawns.length;
+        const stocked = this.energy >= this.policy.reserveEnergy;
+        if (this.spawns.some((s) => !s.spawning)) memory.busySince = null;
+        else if (memory.busySince == null) memory.busySince = Game.time;
+        const congested = memory.busySince != null && Game.time - memory.busySince >= 30;
+        const backlog = this.loose.reduce(
+            (n, o) => n + (o.resourceType === RESOURCE_ENERGY ? o.amount : 0),
+            0
+        );
+        const carry = carriers.reduce((n, c) => n + c.getActiveBodyparts(CARRY) * 50, 0);
+        const haulShort =
+            room.energyAvailable < room.energyCapacityAvailable * 0.5 && backlog > Math.max(200, carry * 3);
+        const last = memory.energySample;
+        if (last && last.energy - this.energy > Math.max(500, this.policy.reserveEnergy * 0.1))
+            memory.drainUntil = Game.time + 25;
+        if (!last || Game.time - last.tick >= 25)
+            memory.energySample = { tick: Game.time, energy: this.energy };
+        const draining = Game.time < (memory.drainUntil || 0);
+        if (short || this.hostiles.length || !stocked || congested || haulShort || draining)
+            memory.surplusSince = null;
+        else if (memory.surplusSince == null) memory.surplusSince = Game.time;
+        if (short) memory.healthySince = null;
+        else if (memory.healthySince == null) memory.healthySince = Game.time;
+        summary.health = this.hostiles.length
+            ? 'threatened'
+            : short || Game.time - memory.healthySince < 10
+              ? 'recovering'
+              : 'stable';
+        summary.phase = !this.spawns.length
+            ? 'outpost'
+            : !room.storage
+              ? 'bootstrap'
+              : !room.terminal
+                ? 'storage'
+                : 'industrial';
+        this.canInvest =
+            summary.health === 'stable' &&
+            memory.surplusSince != null &&
+            Game.time - memory.surplusSince >= 25;
+        summary.canInvest = this.canInvest;
+        if (this.hostiles.length) summary.reason = 'hostiles';
+        else if (!harvest) summary.reason = 'missing_harvest';
+        else if (!transport) summary.reason = 'missing_haul';
+        else if (!this.spawns.length) summary.reason = 'missing_spawn';
+        else if (!stocked) summary.reason = 'below_reserve';
+        else if (congested) summary.reason = 'spawn_saturated';
+        else if (haulShort) summary.reason = 'haul_backlog';
+        else if (draining) summary.reason = 'reserves_falling';
+        else summary.reason = this.canInvest ? 'sustained_surplus' : 'confirming_surplus';
+    }
+    planPopulation() {
+        const { population: p, policy } = this;
+        const noWork = !this.residents('worker').length && !this.residents('miner').length;
+        p.need('worker', 1, noWork ? 110 : 91, 'bootstrap_and_controller');
+        p.need('hauler', 1, 100, 'restore_delivery');
+        if (this.hostiles.length || policy.defenders > 1)
+            p.need('guard', policy.defenders, this.hostiles.length ? 98 : 55, 'room_defense');
+        for (const source of this.sources) {
+            const old = this.residents('miner').find((c) => !c.memory.colony.source);
+            if (old) old.memory.colony.source = source.id;
+            p.need('miner', 1, 85, 'source_income', { source: source.id });
+        }
+        p.need('worker', Math.max(1, policy.workers), 65, 'construction_and_upgrade');
+        p.need('hauler', Math.max(1, this.sources.length), 68, 'carry_capacity');
+        const mineral = this.minerals[0];
+        if (
+            policy.industry &&
+            this.canInvest &&
+            mineral?.mineralAmount &&
+            this.byType(STRUCTURE_EXTRACTOR).length &&
+            this.stock.some((s) => free(s, mineral.mineralType) > 1000)
+        ) {
+            p.need('driller', 1, 40, 'mineral_extraction');
+        }
+    }
+    defend() {
+        for (const tower of this.byType(STRUCTURE_TOWER)) {
+            const enemy = nearest(tower, this.hostiles);
+            if (enemy) tower.attack(enemy);
+            else {
+                const injured = nearest(
+                    tower,
+                    this.members.filter((c) => c.room.name === this.room.name && c.hits < c.hitsMax)
+                );
+                if (injured) tower.heal(injured);
+            }
+        }
+    }
+    supplies(res) {
+        return [
+            ...this.loose.filter((o) => o.resourceType === res || amount(o, res) > 0),
+            ...this.bins,
+            ...this.stock
+        ].filter((o) => this.freight.supply(o, res) > 0);
+    }
+    fillTarget(creep, res = RESOURCE_ENERGY) {
+        const fill = (types) =>
+            nearest(
+                creep,
+                this.owned.filter((s) => types.includes(s.structureType) && this.freight.space(s, res) > 0)
+            );
+        return (
+            (this.hostiles.length && fill([STRUCTURE_TOWER])) ||
+            fill([STRUCTURE_SPAWN, STRUCTURE_EXTENSION]) ||
+            fill([STRUCTURE_TOWER])
+        );
+    }
+    gather(creep, canMine = true) {
+        const from = nearest(creep, this.supplies(RESOURCE_ENERGY));
+        if (from && this.freight.collect(creep, from, RESOURCE_ENERGY)) return;
+        if (canMine)
+            act(
+                creep,
+                'harvest',
+                nearest(
+                    creep,
+                    this.sources.filter((s) => s.energy > 0)
+                )
+            );
+    }
+    worker(creep) {
+        const mem = creep.memory.colony;
+        if (!amount(creep)) mem.working = false;
+        if (
+            !free(creep, RESOURCE_ENERGY) ||
+            (amount(creep) && !this.sources.some((s) => s.energy) && !this.supplies(RESOURCE_ENERGY).length)
+        )
+            mem.working = true;
+        if (!mem.working) return this.gather(creep);
+        const ctrl = this.room.controller;
+        if (ctrl.ticksToDowngrade < 3000) return act(creep, 'upgradeController', ctrl);
+        const target = this.fillTarget(creep);
+        if (
+            target &&
+            (this.summary.health !== 'stable' ||
+                !this.residents('hauler').length ||
+                !this.supplies(RESOURCE_ENERGY).length)
+        ) {
+            if (this.freight.deliver(creep, target, RESOURCE_ENERGY)) return;
+        }
+        const spawnSite = nearest(
+            creep,
+            this.sites.filter((s) => s.structureType === STRUCTURE_SPAWN)
+        );
+        if (spawnSite) return act(creep, 'build', spawnSite);
+        if (ctrl.level === 1 && this.spawns.length) return act(creep, 'upgradeController', ctrl);
+        const site = nearest(creep, this.sites);
+        if (site) return act(creep, 'build', site);
+        const broken = nearest(
+            creep,
+            this.structures.filter(
+                (s) =>
+                    (s.my || [STRUCTURE_CONTAINER, STRUCTURE_ROAD].includes(s.structureType)) &&
+                    s.hits <
+                        Math.min(
+                            s.hitsMax * 0.65,
+                            [STRUCTURE_RAMPART, STRUCTURE_WALL].includes(s.structureType) ? 50000 : Infinity
+                        )
+            )
+        );
+        if (broken) return act(creep, 'repair', broken);
+        return act(creep, 'upgradeController', ctrl);
+    }
+    hauler(creep) {
+        const res = Object.keys(creep.store).find((k) => amount(creep, k) > 0);
+        const urgent = this.fillTarget(creep);
+        if (res === RESOURCE_ENERGY && urgent && this.freight.deliver(creep, urgent, res)) return;
+        if (!res && urgent) {
+            const from = nearest(creep, this.supplies(RESOURCE_ENERGY));
+            if (from && this.freight.collect(creep, from, RESOURCE_ENERGY)) return;
+        }
+        if (this.freight.industrialJob(creep)) return;
+        if (res) {
+            const dest =
+                this.stock.find((s) => this.freight.space(s, res) > 0) ||
+                nearest(
+                    creep,
+                    this.bins.filter((s) => this.freight.space(s, res) > 0)
+                );
+            if (dest) this.freight.deliver(creep, dest, res);
+        } else {
+            const source = nearest(
+                creep,
+                [...this.loose, ...this.bins].filter((s) => {
+                    const r = s.resourceType || Object.keys(s.store || {}).find((k) => amount(s, k) > 0);
+                    return r && this.freight.supply(s, r) > 0 && (this.stock.length || urgent);
+                })
+            );
+            if (source)
+                this.freight.collect(
+                    creep,
+                    source,
+                    source.resourceType || Object.keys(source.store).find((k) => amount(source, k) > 0)
+                );
+        }
+    }
+    miner(creep, mineral = false) {
+        const source = mineral
+            ? this.minerals[0]
+            : Game.getObjectById(creep.memory.colony.source) || this.sources[0];
+        if (!source) return;
+        const res = mineral ? source.mineralType : RESOURCE_ENERGY;
+        const extractor = mineral && this.byType(STRUCTURE_EXTRACTOR)[0];
+        if (mineral && (!extractor || !this.policy.industry || !this.canInvest || !source.mineralAmount)) {
+            if (amount(creep, res)) this.hauler(creep);
+            return;
+        }
+        if (amount(creep, res) > 0 && free(creep, res) < creep.getActiveBodyparts(WORK) * (mineral ? 1 : 2)) {
+            const bin = nearest(
+                creep,
+                this.bins.filter((b) => b.pos.getRangeTo(source) <= 2 && this.freight.space(b, res) > 0)
+            );
+            if (bin) this.freight.deliver(creep, bin, res);
+            else creep.drop(res);
+        } else if (!mineral || !extractor.cooldown) act(creep, 'harvest', source);
+    }
+    guard(creep, enemy) {
+        if (creep.getActiveBodyparts(HEAL) && creep.hits < creep.hitsMax) creep.heal(creep);
+        if (enemy) act(creep, creep.getActiveBodyparts(RANGED_ATTACK) ? 'rangedAttack' : 'attack', enemy);
+    }
+    runResident(creep) {
+        if (creep.room.name !== this.room.name)
+            return creep.moveTo(new RoomPosition(25, 25, this.room.name), { reusePath: 15, range: 15 });
+        switch (creep.memory.colony.role) {
+            case 'worker':
+            case 'pioneer':
+                return this.worker(creep);
+            case 'miner':
+                return this.miner(creep);
+            case 'driller':
+                return this.miner(creep, true);
+            case 'hauler':
+            case 'courier':
+                return this.hauler(creep);
+            case 'guard':
+            case 'raider':
+                return this.guard(creep, nearest(creep, this.hostiles));
+        }
+    }
+}

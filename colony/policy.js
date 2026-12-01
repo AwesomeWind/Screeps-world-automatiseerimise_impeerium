@@ -1,0 +1,100 @@
+const defaults = {
+    remoteLimit: 0,
+    colonyLimit: 0,
+    raidLimit: 0,
+    scout: true,
+    reserveEnergy: 12000,
+    workers: 3,
+    defenders: 1,
+    buildSites: 3,
+    industry: true,
+    trade: true,
+    reaction: 'OH',
+    commodity: 'battery',
+    stockTarget: 1000,
+    saleReserve: 3000,
+    energyPrice: 0.05,
+    cpuFloor: 1500
+};
+const presets = {
+    develop: {},
+    expand: { remoteLimit: 2, colonyLimit: 1, workers: 4 },
+    invade: { raidLimit: 1, defenders: 2, reserveEnergy: 20000 },
+    defense: { defenders: 3, buildSites: 1, industry: false, trade: false }
+};
+const has = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+const roomName = (name) => typeof name === 'string' && /^[WE]\d+[NS]\d+$/.test(name);
+const validName = (name) =>
+    typeof name === 'string' && /^[a-zA-Z][\w-]{0,39}$/.test(name) && !(name in Object.prototype);
+
+function check(key, value) {
+    if (!has(defaults, key) || typeof value !== typeof defaults[key])
+        throw Error('Invalid policy key or type: ' + key);
+    if (
+        typeof value === 'number' &&
+        (!Number.isFinite(value) || value < 0 || (key !== 'energyPrice' && !Number.isSafeInteger(value)))
+    )
+        throw Error('Invalid quantity: ' + key);
+    if (key === 'reaction' && !Object.values(REACTIONS).some((row) => Object.values(row).includes(value)))
+        throw Error('Unknown reaction');
+    if (key === 'commodity' && !has(COMMODITIES, value)) throw Error('Unknown commodity');
+}
+
+export class Strategy {
+    constructor(state) {
+        this.state = state;
+    }
+    policy(room) {
+        const { active, custom, overrides, rooms } = this.state;
+        const layers = [
+            ['default', defaults],
+            [active, custom[active] || presets[active]],
+            ['empire', overrides],
+            ['room', rooms[room]]
+        ];
+        const values = {},
+            sources = {};
+        for (const [source, layer] of layers) {
+            for (const [key, value] of Object.entries(layer || {})) {
+                values[key] = value;
+                sources[key] = source;
+            }
+        }
+        return { active, values, sources };
+    }
+    use(name) {
+        if (!validName(name) || !(has(presets, name) || has(this.state.custom, name)))
+            throw Error('Unknown preset');
+        this.state.active = name;
+        this.state.overrides = {};
+        return this.policy();
+    }
+    set(key, value, room) {
+        check(key, value);
+        if (room !== undefined && !roomName(room)) throw Error('Invalid room');
+        const dst = room ? (this.state.rooms[room] ||= {}) : this.state.overrides;
+        dst[key] = value;
+        return this.policy(room);
+    }
+    clear(key, room) {
+        if (!has(defaults, key) || (room !== undefined && !roomName(room))) throw Error('Invalid override');
+        delete (room ? this.state.rooms[room] || {} : this.state.overrides)[key];
+        return this.policy(room);
+    }
+    save(name) {
+        if (!validName(name) || has(presets, name)) throw Error('Choose a custom preset name');
+        this.state.custom[name] = this.policy().values;
+        return name;
+    }
+}
+
+export function colonyMemory() {
+    return (Memory.colony ||= {
+        strategy: { active: 'develop', custom: {}, overrides: {}, rooms: {} },
+        rooms: {},
+        intel: {},
+        operations: {},
+        boosts: {}
+    });
+}
+export { roomName };
