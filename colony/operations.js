@@ -215,8 +215,11 @@ export class Expeditions {
                             canServe(c, 'pioneer')
                     ).length;
                 }
-                if (ctx.canInvest) need('pioneer', 2, 52, 'establish_spawn');
-                else if (ctx.summary.health === 'stable') need('pioneer', 1, 60, 'sustain_owned_outpost');
+                if (ctx.canInvest) {
+                    if (!support?.workersPresent) need('pioneer', 1, 52, 'first_settler');
+                    const bodyProfile = support?.downgradeIn >= 3000 ? 'pioneer_builder' : 'mobile_builder';
+                    need('pioneer', 2, 52, 'establish_spawn', { bodyProfile });
+                } else if (ctx.summary.health === 'stable') need('pioneer', 1, 60, 'sustain_owned_outpost');
                 continue;
             }
             if (!ctx.canInvest && op.kind !== 'scout') continue;

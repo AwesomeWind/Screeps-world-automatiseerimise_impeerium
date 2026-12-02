@@ -1,4 +1,4 @@
-import BodyBuilder from '../src/core/BodyBuilder.js';
+import BodyBuilder, { pioneerBuilderParts } from '../src/core/BodyBuilder.js';
 
 const profiles = {
     worker: 'mobile_builder',
@@ -72,13 +72,16 @@ export class Population {
     need(role, count, priority, reason, details = {}) {
         const { members, room } = this.ctx;
         const travel = details.operation ? 65 : 12;
+        const successorParts = details.bodyProfile === 'pioneer_builder' ? pioneerBuilderParts : 0;
         const ready = members.filter((c) => {
             const m = c.memory.colony;
             return (
                 m.role === role &&
                 m.operation === details.operation &&
                 (!details.source || m.source === details.source) &&
-                (c.spawning || (canServe(c, role) && c.ticksToLive > travel + c.body.length * 3))
+                (c.spawning ||
+                    (canServe(c, role) &&
+                        c.ticksToLive > travel + Math.max(c.body.length, successorParts) * 3))
             );
         }).length;
         const pending = (this.ctx.memory.pending || []).filter(
@@ -109,16 +112,37 @@ export class Population {
         summary.spawn = this.queue.length
             ? { ...this.queue[0], state: spawns.length ? 'waiting_energy' : 'waiting_spawn' }
             : { state: 'staffed' };
-        for (const spawn of spawns) {
+        for (const [index, spawn] of spawns.entries()) {
             const req = this.queue.shift();
             if (!req) break;
             const emergency = req.priority >= 95;
-            const capacity = emergency ? budget : room.energyCapacityAvailable;
-            const profile = emergency && req.role === 'hauler' ? 'emergency_hauler' : profiles[req.role];
-            const kit = BodyBuilder.build(req.role, room, { bodyProfile: profile, energyCapacity: capacity });
+            const capacity = emergency || req.role === 'pioneer' ? budget : room.energyCapacityAvailable;
+            const profile =
+                emergency && req.role === 'hauler'
+                    ? 'emergency_hauler'
+                    : req.bodyProfile || profiles[req.role];
+            const build = (bodyProfile) =>
+                BodyBuilder.build(req.role, room, { bodyProfile, energyCapacity: capacity });
+            let kit = build(profile);
+            if (profile === 'pioneer_builder') {
+                if (!kit.body.length) kit = build('mobile_builder');
+                const lastIdleSpawn = index === spawns.length - 1;
+                const coreDue =
+                    lastIdleSpawn &&
+                    this.ctx.members.some(
+                        (c) =>
+                            !c.memory.colony.operation &&
+                            ['miner', 'hauler', 'worker'].includes(c.memory.colony.role) &&
+                            c.ticksToLive <= (kit.body.length + c.body.length) * 3 + 12
+                    );
+                if (coreDue) {
+                    summary.spawn = { role: req.role, state: 'waiting_local_replacement', reason: req.reason };
+                    break;
+                }
+            }
             if (!kit.body.length || kit.cost > budget) break;
             const name = [req.role, spawn.id, Game.time].join('-');
-            const { priority, reason, ...assignment } = req;
+            const { priority, reason, bodyProfile, ...assignment } = req;
             const code = spawn.spawnCreep(kit.body, name, { memory: { colony: assignment } });
             summary.spawn = {
                 role: req.role,

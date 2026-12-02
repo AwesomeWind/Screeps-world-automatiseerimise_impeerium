@@ -1,3 +1,8 @@
+const pioneerWork = 5;
+const pioneerCarry = 6;
+const pioneerMove = pioneerWork + pioneerCarry;
+export const pioneerBuilderParts = pioneerWork + pioneerCarry + pioneerMove;
+
 function bodyCost(body) {
     return body.reduce((sum, part) => sum + BODYPART_COST[part], 0);
 }
@@ -301,6 +306,10 @@ function resolveSpec(role, room, context, capacity) {
 
     if (profile === 'builder' || profile === 'mobile_builder' || profile === 'supplied_builder') {
         return builderSpec(bodyContext);
+    }
+
+    if (profile === 'pioneer_builder') {
+        return { base: [...Array(pioneerWork).fill(WORK), ...Array(pioneerCarry).fill(CARRY), ...Array(pioneerMove).fill(MOVE)] };
     }
 
     if (profile === 'repairer' || role === 'repairer') {

@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { TerrainMatrix } = require('screeps-server-mockup');
 
-module.exports = async function outpost(server, bot, home) {
+module.exports = async function outpost(server, bot, home, measureConstruction = false) {
     const world = server.world,
         db = server.common.storage.db,
         front = 'W1N2',
@@ -12,7 +12,7 @@ module.exports = async function outpost(server, bot, home) {
     );
     await world.addRoomObject(home, 'storage', 26, 25, {
         user: bot.id,
-        store: { energy: 2500 },
+        store: { energy: measureConstruction ? 100000 : 2500 },
         storeCapacity: 1000000,
         hits: 10000,
         hitsMax: 10000
@@ -32,7 +32,7 @@ module.exports = async function outpost(server, bot, home) {
         user: bot.id,
         level: 1,
         progress: 0,
-        downgradeTime: 240
+        downgradeTime: measureConstruction ? 20000 : 240
     });
     await world.addRoomObject(front, 'source', 25, 45, {
         energy: 3000,
@@ -41,6 +41,24 @@ module.exports = async function outpost(server, bot, home) {
     });
     const body = ['work', 'carry', 'move'];
     const memories = {};
+    if (measureConstruction) {
+        for (let i = 0; i < 32; i++) {
+            await world.addRoomObject(home, 'extension', 16 + (i % 16), 28 + Math.floor(i / 16), {
+                user: bot.id,
+                hits: 1000,
+                hitsMax: 1000,
+                store: { energy: 50 },
+                storeCapacityResource: { energy: 50 }
+            });
+        }
+        await world.addRoomObject(front, 'constructionSite', 32, 30, {
+            user: bot.id,
+            name: 'Frontier',
+            structureType: 'spawn',
+            progress: 0,
+            progressTotal: 15000
+        });
+    }
     for (const [name, parts, x, y] of [
         ['worker', body, 23, 24],
         ['miner', body, 23, 22],
@@ -54,7 +72,7 @@ module.exports = async function outpost(server, bot, home) {
             storeCapacity: 50,
             hits: parts.length * 100,
             hitsMax: parts.length * 100,
-            ageTime: 1400,
+            ageTime: measureConstruction && name === 'haul' ? 108 : 1400,
             fatigue: 0
         });
         memories[name] = { role: name === 'haul' ? 'hauler' : name };
@@ -76,6 +94,7 @@ module.exports = async function outpost(server, bot, home) {
     const { env } = server.common.storage;
     await env.set(env.keys.MEMORY + bot.id, JSON.stringify({ creeps: memories, colony: state }));
     await server.start();
+    if (measureConstruction) return measureFirstSpawn(server, bot, home, front);
     const ev = {};
     let beforeLoss;
     for (let tick = 1; tick <= 1500; tick++) {
@@ -124,3 +143,57 @@ module.exports = async function outpost(server, bot, home) {
     }
     assert.fail('Outpost did not recover: ' + JSON.stringify(ev));
 };
+
+async function measureFirstSpawn(server, bot, home, front) {
+    const seen = new Set();
+    const result = {
+        firstArrival: null,
+        firstBuild: null,
+        firstHaulerReplacement: null,
+        haulGap: 0,
+        minerGap: 0,
+        workerGap: 0,
+        bodies: {}
+    };
+    for (let tick = 1; tick <= 8000; tick++) {
+        await server.tick();
+        const [base, frontier, notices] = await Promise.all([
+            server.world.roomObjects(home),
+            server.world.roomObjects(front),
+            bot.newNotifications
+        ]);
+        assert.deepEqual(
+            notices.filter((n) => /Error:|timed out/.test(n.message)),
+            []
+        );
+        assert.equal(frontier.find((o) => o.type === 'controller').user, bot.id);
+        const pioneers = frontier.filter((o) => o.type === 'creep' && o.name.startsWith('pioneer-'));
+        if (pioneers.length) result.firstArrival ||= tick;
+        for (const unit of pioneers) {
+            if (seen.has(unit.name)) continue;
+            seen.add(unit.name);
+            const size = unit.body.length;
+            result.bodies[size] = (result.bodies[size] || 0) + 1;
+        }
+        const haulers = base.filter(
+            (o) => o.type === 'creep' && !o.spawning && (o.name === 'haul' || o.name.startsWith('hauler-'))
+        );
+        if (!haulers.length) result.haulGap++;
+        if (haulers.some((o) => o.name !== 'haul')) result.firstHaulerReplacement ||= tick;
+        for (const role of ['miner', 'worker']) {
+            const staffed = base.some(
+                (o) => o.type === 'creep' && !o.spawning && (o.name === role || o.name.startsWith(role + '-'))
+            );
+            if (!staffed) result[role + 'Gap']++;
+        }
+        const site = frontier.find((o) => o.type === 'constructionSite' && o.structureType === 'spawn');
+        if (site?.progress > 0) result.firstBuild ||= tick;
+        if (frontier.some((o) => o.type === 'spawn' && o.user === bot.id)) {
+            assert.ok(result.firstArrival && result.firstBuild && result.firstHaulerReplacement);
+            console.log(JSON.stringify({ completed: tick, ...result }));
+            return;
+        }
+        if (tick % 1000 === 0) console.log(JSON.stringify({ tick, progress: site?.progress, ...result }));
+    }
+    assert.fail('First spawn unfinished after 8000 ticks: ' + JSON.stringify(result));
+}

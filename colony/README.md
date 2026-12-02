@@ -47,6 +47,7 @@ Colony.boost('worker-name', 'LH') // 给有相应身体部件的 creep 登记 bo
 - 工人根据可见身体部件接管已有 creep。新分工写入 `creep.memory.colony`。关键劳力缺失时，优先使用房间当下能量补产。平时在接班者的孵化和旅行时间被耗尽前提出补员需求。
 - 每个房间分别记录发展阶段、威胁、运输能力以及能源趋势。连续稳定并满足储备要求后才投资外部行动。已有外矿在短期孵化繁忙或库存下降时可以继续，母房缺少基本采运、储备跌破底线或线路遇敌时撤回。
 - 已占领但尚无可用 Spawn 的房间继续接受指定母房支援。库存跌破储备线时，已派出的 pioneer 继续工作。母房采运稳定时仍可补足一人，正常投资预算恢复后可配两人。母房或目标房遇敌、手动停援仍可暂停行动。`Colony.status(房间名)` 的房间摘要含 `bootstrap`，可核对在场和在途工人、控制器降级倒计时及首座 Spawn 工程进度。
+- 新房无人时，先以当前孵化能量补一名小型 pioneer。已有首名工人或派遣安排后，正常投资期间可派 5 WORK、6 CARRY、11 MOVE 的施工工人，成本为 1350 能量，满载时可在平地每 tick 走一格。新房距降级不足 3000 tick 或可用能量不足时使用小身体。母房最后一座空闲 Spawn 即将需要为本地岗位补员时，后续施工工人等待交班。
 - 施工保留现有建筑。新占领的房间先安排 Spawn，已有 Spawn 的 RCL 1 房间优先解锁扩展。城市规划保留采运通道，记录冲突坐标和载货 creep 的常走路段。
 - 对外行动从相邻房间挑选目标。系统记录侦察时间、所有权、预定和敌情。外矿配备采集、运输及条件允许时的预定单位。看到敌人会召回该线路，重新取得安全视野后再恢复。殖民持续到新 Spawn 建成。
 - 工业从可用建筑、配方、原料及身体部件判断可执行性。高级商品需要已获得相应等级及效果的 Factory。Terminal 优先支援其他房间的能源和工业原料，出售再核对库存和交易能耗。
@@ -118,6 +119,7 @@ node --no-node-snapshot colony/test/private-server.cjs industry
 node --no-node-snapshot colony/test/private-server.cjs remote
 node --no-node-snapshot colony/test/private-server.cjs campaign
 node --no-node-snapshot colony/test/private-server.cjs outpost
+node --no-node-snapshot colony/test/private-server.cjs pioneer-build
 node --no-node-snapshot colony/test/private-server.cjs cpu-local
 node --no-node-snapshot colony/test/private-server.cjs cpu-remote
 node --no-node-snapshot colony/test/private-server.cjs account
@@ -131,3 +133,5 @@ node --no-node-snapshot colony/test/private-server.cjs market-reserve
 每次运行使用临时世界、独立端口和合成玩家。引擎和 common 固定为该私服发行版配套版本。四个场景分别核对开荒与补员、工业与订单结算、外矿运输与撤回、预定与殖民后切换进攻。最后一个场景在确认拓荒工人实际施工后，缩短首座 Spawn 的剩余工期，并使用低耐久的测试敌方 Spawn。
 
 另外两个 CPU 对照场景使用相同地图、初始库存、20 CPU 配额和 1300 tick 时长，仅改变一处外矿的开关。比较第 301–1300 tick 的 1000 个样本，并核对房间数和外矿数在窗口中保持一致。结果用于这组私服地图和负载，官方服需以真实采样复核。
+
+`pioneer-build` 从相同平地地图、母房库存和零工程进度开始，直到引擎生成首座 Spawn。运行时可在场景名后传入另一份构建文件路径，比较首次到场、首次施工、完工时间和母房运输岗位空缺 tick。

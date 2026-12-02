@@ -100,3 +100,72 @@ assert.equal(Memory.colony.operations[id].status, 'complete');
 console.log(
     'PASS owned outpost continuity, minimum pioneer, transit and site counts, real emergency precedence, retreat and completion'
 );
+
+// Exercise the real operation queue and both spawns of a mature sponsor.
+reset();
+const sponsor = room('W1N1', 8);
+const front = room('W1N2', 1);
+Game.map.describeExits = (name) => (name === sponsor.name ? { 1: front.name } : {});
+Game.gcl.level = 2;
+sponsor.energyAvailable = sponsor.energyCapacityAvailable = 5000;
+const first = structure(sponsor, 'spawn'),
+    second = structure(sponsor, 'spawn');
+structure(sponsor, 'storage', { energy: 90000 });
+creep(sponsor, 'builder', [WORK, CARRY, MOVE]);
+const driver = creep(sponsor, 'driver', [CARRY, MOVE]);
+creep(sponsor, 'extractor', [WORK, MOVE], {
+    colony: {
+        role: 'miner',
+        home: sponsor.name,
+        source: sponsor.find(FIND_SOURCES)[0].id
+    }
+});
+front.controller.ticksToDowngrade = 14000;
+step();
+Colony.set('workers', 1, sponsor.name);
+Colony.set('colonyTarget', front.name, sponsor.name);
+Colony.set('colonyLimit', 1, sponsor.name);
+function spawnPair() {
+    delete first.request;
+    delete second.request;
+    Memory.colony.rooms[sponsor.name].pending = [];
+    step();
+    return [first.request, second.request].filter(Boolean).map((r) => r.body.length);
+}
+Game.time += 30;
+assert.deepEqual(
+    spawnPair(),
+    [7, 22],
+    'dispatch a compact first responder and a plain-mobile construction worker'
+);
+const builderBody = second.request.body;
+assert.deepEqual(
+    [WORK, CARRY, MOVE].map((part) => builderBody.filter((p) => p === part).length),
+    [5, 6, 11]
+);
+assert.equal(
+    builderBody.reduce((cost, part) => cost + BODYPART_COST[part], 0),
+    1350
+);
+front.controller.ticksToDowngrade = 200;
+assert.deepEqual(spawnPair(), [7, 7], 'expensive bodies must not delay emergency relief');
+front.controller.ticksToDowngrade = 14000;
+sponsor.energyAvailable = 1000;
+assert.deepEqual(spawnPair(), [7, 7], 'use remaining spawn energy without waiting for the large body');
+sponsor.energyAvailable = 5000;
+driver.ticksToLive = 50;
+assert.deepEqual(spawnPair(), [7], 'keep the last idle spawn available for the next local replacement');
+driver.ticksToLive = 1400;
+sponsor.energyAvailable = 200;
+assert.deepEqual(spawnPair(), [3], 'a rescue can leave immediately on the minimum useful budget');
+sponsor.energyAvailable = 5000;
+for (const [name, ttl] of [
+    ['retiring-settler', 110],
+    ['resident-settler', 500]
+]) {
+    const resident = creep(front, name, [WORK, WORK, WORK, CARRY, CARRY, MOVE, MOVE], {
+        colony: { role: 'pioneer', home: sponsor.name, operation: sponsor.name + '/colony/' + front.name }
+    });
+    resident.ticksToLive = ttl;
+}
+assert.deepEqual(spawnPair(), [22], 'start the larger successor in time for its own incubation and trip');
