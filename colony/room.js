@@ -24,6 +24,22 @@ export class RoomEconomy {
         this.summary = { tick: Game.time, energy: this.energy, controllerAccess };
         if (!controllerAccess) this.summary.controllerBlock = 'controller_access_required';
         this.assess();
+        if (!this.spawns.length) {
+            const site = this.sites.find((s) => s.structureType === STRUCTURE_SPAWN);
+            const present = room
+                .find(FIND_MY_CREEPS)
+                .filter((c) => !c.spawning && canServe(c, 'pioneer')).length;
+            this.summary.bootstrap = {
+                workersPresent: present,
+                enRoute: 0,
+                sponsor: null,
+                downgradeIn: room.controller.ticksToDowngrade,
+                spawnProgress: site?.progress ?? null,
+                spawnTotal: site?.progressTotal ?? null
+            };
+            if (!this.hostiles.length)
+                this.summary.reason = present ? 'bootstrap_workers_present' : 'awaiting_bootstrap_worker';
+        }
     }
     byType(type) {
         return this.owned.filter((s) => s.structureType === type);

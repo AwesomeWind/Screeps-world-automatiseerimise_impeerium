@@ -45,7 +45,8 @@ Colony.boost('worker-name', 'LH') // 给有相应身体部件的 creep 登记 bo
 ## 游戏行为
 
 - 工人根据可见身体部件接管已有 creep。新分工写入 `creep.memory.colony`。关键劳力缺失时，优先使用房间当下能量补产。平时在接班者的孵化和旅行时间被耗尽前提出补员需求。
-- 每个房间分别记录发展阶段、威胁、运输能力以及能源趋势。连续稳定并满足储备要求后才投资外部行动。已有行动在短期孵化繁忙或库存下降时可以继续，新增补员等待预算恢复。母房缺少基本采运、储备跌破底线或线路遇敌时会撤回。控制台里的 `reason` 说明当前最主要的限制。
+- 每个房间分别记录发展阶段、威胁、运输能力以及能源趋势。连续稳定并满足储备要求后才投资外部行动。已有外矿在短期孵化繁忙或库存下降时可以继续，母房缺少基本采运、储备跌破底线或线路遇敌时撤回。
+- 已占领但尚无可用 Spawn 的房间继续接受指定母房支援。库存跌破储备线时，已派出的 pioneer 继续工作。母房采运稳定时仍可补足一人，正常投资预算恢复后可配两人。母房或目标房遇敌、手动停援仍可暂停行动。`Colony.status(房间名)` 的房间摘要含 `bootstrap`，可核对在场和在途工人、控制器降级倒计时及首座 Spawn 工程进度。
 - 施工保留现有建筑。新占领的房间先安排 Spawn，已有 Spawn 的 RCL 1 房间优先解锁扩展。城市规划保留采运通道，记录冲突坐标和载货 creep 的常走路段。
 - 对外行动从相邻房间挑选目标。系统记录侦察时间、所有权、预定和敌情。外矿配备采集、运输及条件允许时的预定单位。看到敌人会召回该线路，重新取得安全视野后再恢复。殖民持续到新 Spawn 建成。
 - 工业从可用建筑、配方、原料及身体部件判断可执行性。高级商品需要已获得相应等级及效果的 Factory。Terminal 优先支援其他房间的能源和工业原料，出售再核对库存和交易能耗。
@@ -116,6 +117,7 @@ node --no-node-snapshot colony/test/private-server.cjs
 node --no-node-snapshot colony/test/private-server.cjs industry
 node --no-node-snapshot colony/test/private-server.cjs remote
 node --no-node-snapshot colony/test/private-server.cjs campaign
+node --no-node-snapshot colony/test/private-server.cjs outpost
 node --no-node-snapshot colony/test/private-server.cjs cpu-local
 node --no-node-snapshot colony/test/private-server.cjs cpu-remote
 node --no-node-snapshot colony/test/private-server.cjs account

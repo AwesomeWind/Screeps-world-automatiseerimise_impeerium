@@ -1,4 +1,5 @@
 import { act, amount, free, nearest, approachable } from './logistics.js';
+import { canServe } from './population.js';
 
 const objectives = (room) =>
     room.find(FIND_HOSTILE_STRUCTURES).filter((s) => s.hits > 0 && s.structureType !== STRUCTURE_CONTROLLER);
@@ -94,24 +95,31 @@ export class Expeditions {
             ctx.summary.health === 'stable' &&
             ctx.energy >= ctx.policy.reserveEnergy &&
             ctx.summary.reason !== 'haul_backlog';
-        if (ctx.canInvest || canMaintain) {
+        const funded = ctx.canInvest || canMaintain;
+        // Claiming a new room needs investment approval. Settlers in an already owned
+        // room can harvest there and keep working across a dip in their sponsor's reserve.
+        if (ctx.spawns.length && !ctx.hostiles.length && ctx.policy.colonyLimit > 0) {
             const permitted = (name) => !ctx.policy.colonyTarget || name === ctx.policy.colonyTarget;
-            const colonies = local()
-                .filter(
-                    (o) =>
-                        o.kind === 'colony' &&
-                        permitted(o.target) &&
-                        this.owned.has(o.target) &&
-                        !(intel[o.target]?.dangerUntil > Game.time) &&
-                        !this.contexts.find((c) => c.room.name === o.target)?.spawns.length
-                )
-                .map((o) => o.target);
+            const colonies = this.contexts
+                .filter((front) => {
+                    const n = front.room.name;
+                    return (
+                        neighbors.includes(n) &&
+                        !front.spawns.length &&
+                        permitted(n) &&
+                        !occupied(n, 'colony') &&
+                        !front.hostiles.length &&
+                        !(intel[n]?.dangerUntil > Game.time) &&
+                        (ctx.policy.colonyTarget === n || operations[[home, 'colony', n].join('/')])
+                    );
+                })
+                .map((front) => front.room.name);
             const others = Object.values(operations).filter(
                 (o) => o.home !== home && o.kind === 'colony' && o.status === 'active'
             );
             const otherClaims = others.filter((o) => !this.owned.has(o.target)).length;
             const newClaims =
-                !ctx.controllerAccess || ctx.room.energyCapacityAvailable < 650
+                !funded || !ctx.controllerAccess || ctx.room.energyCapacityAvailable < 650
                     ? []
                     : safe
                           .filter((n) => permitted(n) && !occupied(n, 'colony') && !occupied(n, 'remote'))
@@ -128,6 +136,8 @@ export class Expeditions {
                 Math.max(0, ctx.policy.colonyLimit - others.length),
                 'colonization'
             );
+        }
+        if (funded) {
             const targets = new Set([...selected].map((id) => operations[id].target));
             choose(
                 'remote',
@@ -189,15 +199,30 @@ export class Expeditions {
                     );
                 continue;
             }
-            if (!ctx.canInvest && op.kind !== 'scout') continue;
             const need = (role, n, p, reason, options) =>
                 ctx.population.need(role, n, p, reason, { operation: op.id, ...options });
+            if (op.kind === 'colony' && this.owned.has(op.target)) {
+                const frontier = this.contexts.find((c) => c.room.name === op.target);
+                const support = frontier.summary.bootstrap;
+                if (support) {
+                    support.sponsor = home;
+                    support.enRoute = ctx.members.filter(
+                        (c) =>
+                            !c.spawning &&
+                            c.room.name !== op.target &&
+                            c.memory.colony.operation === op.id &&
+                            c.memory.colony.role === 'pioneer' &&
+                            canServe(c, 'pioneer')
+                    ).length;
+                }
+                if (ctx.canInvest) need('pioneer', 2, 52, 'establish_spawn');
+                else if (ctx.summary.health === 'stable') need('pioneer', 1, 60, 'sustain_owned_outpost');
+                continue;
+            }
+            if (!ctx.canInvest && op.kind !== 'scout') continue;
             if (op.kind === 'scout') need('scout', 1, 34, 'scout_route');
             if (op.kind === 'raid') need('raider', Math.max(1, ctx.policy.defenders), 60, 'raid_force');
-            if (op.kind === 'colony') {
-                if (!intel[op.target]?.my) need('claimer', 1, 48, 'claim_controller');
-                else need('pioneer', 2, 52, 'establish_spawn');
-            }
+            if (op.kind === 'colony') need('claimer', 1, 48, 'claim_controller');
             if (op.kind === 'remote') {
                 for (const source of intel[op.target].sources)
                     need('prospector', 1, 46, 'remote_source', { source });

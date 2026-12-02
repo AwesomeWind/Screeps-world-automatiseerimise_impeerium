@@ -101,6 +101,10 @@ export class Population {
         const spawns = this.ctx.spawns.filter((s) => !s.spawning);
         let budget = room.energyAvailable;
         memory.pending = (memory.pending || []).filter((p) => !Game.creeps[p.name] && p.until >= Game.time);
+        if (!this.ctx.spawns.length) {
+            summary.spawn = { state: 'no_spawn' };
+            return;
+        }
         this.queue.sort((a, b) => b.priority - a.priority);
         summary.spawn = this.queue.length
             ? { ...this.queue[0], state: spawns.length ? 'waiting_energy' : 'waiting_spawn' }
