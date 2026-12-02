@@ -120,6 +120,10 @@ node --no-node-snapshot colony/test/private-server.cjs cpu-local
 node --no-node-snapshot colony/test/private-server.cjs cpu-remote
 node --no-node-snapshot colony/test/private-server.cjs account
 node --no-node-snapshot colony/test/private-server.cjs account-raw
+node --no-node-snapshot colony/test/private-server.cjs storage
+node --no-node-snapshot colony/test/private-server.cjs work
+node --no-node-snapshot colony/test/private-server.cjs market-depth
+node --no-node-snapshot colony/test/private-server.cjs market-reserve
 ```
 
 每次运行使用临时世界、独立端口和合成玩家。引擎和 common 固定为该私服发行版配套版本。四个场景分别核对开荒与补员、工业与订单结算、外矿运输与撤回、预定与殖民后切换进攻。最后一个场景在确认拓荒工人实际施工后，缩短首座 Spawn 的剩余工期，并使用低耐久的测试敌方 Spawn。

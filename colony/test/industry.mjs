@@ -30,7 +30,7 @@ Colony.set('saleReserve', 0);
 Game.time = 101;
 const deals = [];
 Game.market.getAllOrders = ({ resourceType }) => [
-    { type: 'buy', id: resourceType, roomName: 'W8N8', remainingAmount: 10000, price: 1 }
+    { type: 'buy', id: resourceType, roomName: 'W8N8', amount: 10000, remainingAmount: 10000, price: 1 }
 ];
 Game.market.deal = (...args) => {
     deals.push(args);

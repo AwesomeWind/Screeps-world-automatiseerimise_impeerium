@@ -77,7 +77,12 @@ export class AccountResources {
     }
     configure(patch) {
         if (!this.manager) throw Error('Configure account policy on ' + this.authority);
-        this.state.policy = updateAccountPolicy(this.state.policy, patch);
+        const next = updateAccountPolicy(this.state.policy, patch);
+        for (const resource of accountItems) {
+            if (next.rules[resource].lot !== this.state.policy.rules[resource].lot)
+                delete this.state.quotes[resource];
+        }
+        this.state.policy = next;
         this.state.nextQuote = 0;
         this.state.nextDecision = 0;
         this.state.dirty = true;

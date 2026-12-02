@@ -1,21 +1,56 @@
 export const amount = (object, resource = RESOURCE_ENERGY) => object?.store?.[resource] || 0;
 export const free = (object, resource) => object?.store?.getFreeCapacity(resource) || 0;
+export const approachable = (creep, target) =>
+    (creep.memory?.colony?.noPath?.[target.id]?.retryAt || 0) <= Game.time;
 export const nearest = (creep, objects) =>
     objects.reduce(
-        (best, obj) => (!best || creep.pos.getRangeTo(obj) < creep.pos.getRangeTo(best) ? obj : best),
+        (best, obj) =>
+            approachable(creep, obj) && (!best || creep.pos.getRangeTo(obj) < creep.pos.getRangeTo(best))
+                ? obj
+                : best,
         null
     );
 
 export function act(creep, method, target, ...args) {
-    if (!target) return;
+    if (!target || !approachable(creep, target)) return;
     const result = creep[method](target, ...args);
-    if (result === ERR_NOT_IN_RANGE)
-        creep.moveTo(target, {
-            reusePath: 7,
+    const memory = creep.memory.colony;
+    const previous = memory.noPath?.[target.id];
+    let moveResult;
+    const range = ['build', 'repair', 'upgradeController', 'rangedAttack'].includes(method) ? 3 : 1;
+    if (result === ERR_NOT_IN_RANGE) {
+        moveResult = creep.moveTo(target, {
+            reusePath: previous ? 0 : 7,
             maxRooms: 1,
-            range: ['build', 'repair', 'upgradeController', 'rangedAttack'].includes(method) ? 3 : 1
+            range
         });
-    creep.memory.colony.task = { method, target: target.id || target.name, result, tick: Game.time };
+    }
+    if (moveResult === ERR_NO_PATH && target.id) {
+        const failures = (memory.noPath ||= {});
+        // Forget old targets, including destroyed containers; one failed path alone is not a ban.
+        for (const [id, failure] of Object.entries(failures))
+            if (failure.tick + 20 < Game.time) delete failures[id];
+        const distance = creep.pos.getRangeTo(target);
+        let blocked =
+            previous?.retryAt === 0 &&
+            previous.tick < Game.time &&
+            Game.time - previous.tick <= 20 &&
+            distance >= previous.distance;
+        if (!blocked) {
+            // The engine can return OK for a partial path around a sealed target. Check its
+            // endpoint without traffic before mistaking that movement for a usable route.
+            const path = creep.pos.findPathTo(target.pos, { range, maxRooms: 1, ignoreCreeps: true });
+            const end = path[path.length - 1] || creep.pos;
+            blocked = Math.max(Math.abs(end.x - target.pos.x), Math.abs(end.y - target.pos.y)) > range;
+        }
+        failures[target.id] = { tick: Game.time, distance, retryAt: blocked ? Game.time + 10 : 0 };
+    } else if (
+        previous &&
+        (result === OK || creep.pos.getRangeTo(target) < previous.distance || Game.time - previous.tick > 20)
+    ) {
+        delete memory.noPath[target.id];
+    }
+    memory.task = { method, target: target.id || target.name, result, moveResult, tick: Game.time };
     return result;
 }
 
@@ -45,22 +80,25 @@ export class Freight {
         map.set(key, (map.get(key) || 0) + n);
     }
     deliver(creep, to, res, limit = Infinity) {
+        if (!approachable(creep, to)) return false;
         const n = Math.min(amount(creep, res), this.space(to, res), limit);
         if (n <= 0) return false;
         const key = to.id + (!to.store.getCapacity || to.store.getCapacity() != null ? '*' : res);
+        const result = act(creep, 'transfer', to, res, n);
+        if (!inProgress(creep, result)) return false;
         this.reserve(this.into, key, n);
-        act(creep, 'transfer', to, res, n);
         return true;
     }
     collect(creep, from, res, limit = Infinity) {
+        if (!approachable(creep, from)) return false;
         const n = Math.min(free(creep, res), this.supply(from, res), limit);
         if (n <= 0) return false;
+        const result = from.resourceType ? act(creep, 'pickup', from) : act(creep, 'withdraw', from, res, n);
+        if (!inProgress(creep, result)) return false;
         if (from.resourceType) {
             this.reserve(this.out, from.id + res, Math.min(free(creep, res), from.amount));
-            act(creep, 'pickup', from);
         } else {
             this.reserve(this.out, from.id + res, n);
-            act(creep, 'withdraw', from, res, n);
         }
         return true;
     }
@@ -105,4 +143,10 @@ export class Freight {
         }
         return false;
     }
+}
+function inProgress(creep, result) {
+    return (
+        result === OK ||
+        (result === ERR_NOT_IN_RANGE && [OK, ERR_TIRED].includes(creep.memory.colony.task.moveResult))
+    );
 }

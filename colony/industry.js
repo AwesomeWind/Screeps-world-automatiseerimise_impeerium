@@ -1,4 +1,5 @@
 import { amount, free } from './logistics.js';
+import { available } from './account-market.js';
 
 export function reagents(product) {
     for (const [a, row] of Object.entries(REACTIONS)) {
@@ -298,8 +299,8 @@ export class Production {
             for (const order of orders) {
                 if (!order.roomName || Game.market.orders[order.id]) continue;
                 const n = affordable(
-                    Math.min(surplus, order.remainingAmount - (this.sold.get(order.id) || 0), 5000),
-                    energy,
+                    Math.min(surplus, available(order) - (this.sold.get(order.id) || 0), 5000),
+                    res === RESOURCE_ENERGY ? Math.min(energy, surplus) : energy,
                     res,
                     ctx.room.name,
                     order.roomName

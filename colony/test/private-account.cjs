@@ -76,7 +76,7 @@ module.exports = async function verifyAccount(server, bot, room, raw = false) {
             assert.ok(!s.pending && !s.last);
             evidence.observed = tick;
             await bot.console(
-                'Colony.configureAccount({rules:{pixel:{minSell:11}}});Memory.priceCheck=Colony.pricing("pixel",{lot:3})'
+                'Colony.configureAccount({rules:{pixel:{lot:3,minSell:11}}});Memory.priceCheck=Colony.account().pricing.pixel'
             );
         }
         if (memory.priceCheck && !evidence.shadow) {
@@ -87,6 +87,16 @@ module.exports = async function verifyAccount(server, bot, room, raw = false) {
             assert.equal(report.permission, false);
             assert.equal(s.sequence, 0);
             evidence.shadow = tick;
+            await bot.console(
+                'Colony.configureAccount({rules:{pixel:{lot:1,minSell:15}}});Memory.smallCheck=Colony.account().pricing.pixel'
+            );
+        }
+        if (memory.smallCheck && !evidence.resized) {
+            assert.equal(memory.smallCheck.quote.quantity, 1);
+            assert.equal(memory.smallCheck.quote.net, 10);
+            assert.equal(memory.smallCheck.verdict, 'wait');
+            assert.equal(s.sequence, 0);
+            evidence.resized = tick;
             await bot.console(
                 'Colony.configureAccount({permissions:{sell:true},rules:{pixel:{stock:2,lot:4,minSell:9}}})'
             );

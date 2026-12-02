@@ -1,4 +1,4 @@
-import { Freight, act, amount, free, nearest } from './logistics.js';
+import { Freight, act, amount, free, nearest, approachable } from './logistics.js';
 import { Population, canServe } from './population.js';
 
 export class RoomEconomy {
@@ -130,6 +130,10 @@ export class RoomEconomy {
                     this.members.filter((c) => c.room.name === this.room.name && c.hits < c.hitsMax)
                 );
                 if (injured) tower.heal(injured);
+                else if (amount(tower) >= TOWER_CAPACITY / 2) {
+                    const target = this.urgentRepair(tower);
+                    if (target) tower.repair(target);
+                }
             }
         }
     }
@@ -154,7 +158,7 @@ export class RoomEconomy {
     }
     gather(creep, canMine = true) {
         const from = nearest(creep, this.supplies(RESOURCE_ENERGY));
-        if (from && this.freight.collect(creep, from, RESOURCE_ENERGY)) return;
+        if (from) return this.freight.collect(creep, from, RESOURCE_ENERGY);
         if (canMine)
             act(
                 creep,
@@ -167,6 +171,19 @@ export class RoomEconomy {
     }
     worker(creep) {
         const mem = creep.memory.colony;
+        const mineral = Object.keys(creep.store).find(
+            (res) => res !== RESOURCE_ENERGY && amount(creep, res) > 0
+        );
+        if (mineral) {
+            const stores = [...this.stock, ...this.bins].filter((s) => free(s, mineral) > 0);
+            const sink = nearest(
+                creep,
+                stores.filter((s) => this.freight.space(s, mineral) > 0)
+            );
+            if (sink) return this.freight.deliver(creep, sink, mineral);
+            if (!stores.length && !amount(creep) && !free(creep, RESOURCE_ENERGY)) return creep.drop(mineral);
+            if (!amount(creep) && !free(creep, RESOURCE_ENERGY)) return;
+        }
         if (!amount(creep)) mem.working = false;
         if (
             !free(creep, RESOURCE_ENERGY) ||
@@ -186,6 +203,8 @@ export class RoomEconomy {
         ) {
             if (this.freight.deliver(creep, target, RESOURCE_ENERGY)) return;
         }
+        const urgentRepair = this.urgentRepair(creep);
+        if (urgentRepair) return act(creep, 'repair', urgentRepair);
         const spawnSite = nearest(
             creep,
             this.sites.filter((s) => s.structureType === STRUCTURE_SPAWN)
@@ -210,6 +229,38 @@ export class RoomEconomy {
                     )
         ));
     }
+    urgentRepair(creep) {
+        const candidates = (this.decaying ||= this.repairTargets().filter((s) => {
+            if (!Number.isFinite(s.ticksToDecay)) return false;
+            let loss;
+            switch (s.structureType) {
+                case STRUCTURE_CONTAINER:
+                    loss = CONTAINER_DECAY;
+                    break;
+                case STRUCTURE_RAMPART:
+                    loss = RAMPART_DECAY_AMOUNT;
+                    break;
+                case STRUCTURE_ROAD: {
+                    const terrain = this.room.getTerrain().get(s.pos.x, s.pos.y);
+                    loss =
+                        ROAD_DECAY_AMOUNT *
+                        (terrain & TERRAIN_MASK_SWAMP
+                            ? CONSTRUCTION_COST_ROAD_SWAMP_RATIO
+                            : terrain & TERRAIN_MASK_WALL
+                              ? CONSTRUCTION_COST_ROAD_WALL_RATIO
+                              : 1);
+                    break;
+                }
+                default:
+                    return false;
+            }
+            return s.hits <= loss;
+        }));
+        return nearest(
+            creep,
+            candidates.filter((s) => s.ticksToDecay <= 50 + 2 * creep.pos.getRangeTo(s))
+        );
+    }
     hauler(creep) {
         const res = Object.keys(creep.store).find((k) => amount(creep, k) > 0);
         const urgent = this.fillTarget(creep);
@@ -221,7 +272,7 @@ export class RoomEconomy {
         if (this.freight.industrialJob(creep)) return;
         if (res) {
             const dest =
-                this.stock.find((s) => this.freight.space(s, res) > 0) ||
+                this.stock.find((s) => approachable(creep, s) && this.freight.space(s, res) > 0) ||
                 nearest(
                     creep,
                     this.bins.filter((s) => this.freight.space(s, res) > 0)
@@ -249,7 +300,7 @@ export class RoomEconomy {
         if (cargo) {
             const sink =
                 (cargo === RESOURCE_ENERGY && this.fillTarget(creep)) ||
-                this.stock.find((s) => this.freight.space(s, cargo) > 0);
+                this.stock.find((s) => approachable(creep, s) && this.freight.space(s, cargo) > 0);
             if (sink && this.freight.deliver(creep, sink, cargo)) return;
         } else if (free(creep, RESOURCE_ENERGY) > 0) {
             const from = nearest(

@@ -274,7 +274,8 @@ export class MarketPricing {
         if (isAccount) {
             stock = view.inventory ? Math.max(0, view.inventory[resource] - rule.stock) : null;
             let bid = null;
-            if (n === rule.lot) {
+            const cached = view.quotes[resource]?.bid;
+            if (n === rule.lot && view.quotes[resource] && (!cached || cached.lot === n)) {
                 if (view.quotedAt !== null && Game.time - view.quotedAt < ACCOUNT_QUOTE_INTERVAL)
                     bid = view.quotes[resource]?.bid;
             } else {
@@ -291,7 +292,12 @@ export class MarketPricing {
             stock = report.stock.surplus;
             fuel = this.production.shippingEnergy(ctx, industry);
             report.energyPrice = ctx.policy.energyPrice;
-            report.quote = roomBook(resource, n, ctx, fuel);
+            report.quote = roomBook(
+                resource,
+                n,
+                ctx,
+                resource === RESOURCE_ENERGY ? Math.min(fuel, stock) : fuel
+            );
             if (recipe) {
                 let feesLeft = fuel,
                     total = 0;

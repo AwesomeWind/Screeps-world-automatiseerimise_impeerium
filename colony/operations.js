@@ -1,4 +1,4 @@
-import { act, amount, free, nearest } from './logistics.js';
+import { act, amount, free, nearest, approachable } from './logistics.js';
 
 const objectives = (room) =>
     room.find(FIND_HOSTILE_STRUCTURES).filter((s) => s.hits > 0 && s.structureType !== STRUCTURE_CONTROLLER);
@@ -258,7 +258,10 @@ export class Expeditions {
             if (m.returning) {
                 if (!atHome) return travel(creep, ctx.room.name);
                 const dest =
-                    ctx.fillTarget(creep) || ctx.stock.find((s) => ctx.freight.space(s, RESOURCE_ENERGY) > 0);
+                    ctx.fillTarget(creep) ||
+                    ctx.stock.find(
+                        (s) => approachable(creep, s) && ctx.freight.space(s, RESOURCE_ENERGY) > 0
+                    );
                 if (dest) ctx.freight.deliver(creep, dest, RESOURCE_ENERGY);
                 return;
             }
