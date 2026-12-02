@@ -243,6 +243,39 @@ export class RoomEconomy {
                 );
         }
     }
+    // Keep one home duty for the entire recall: collect from the field and deliver to the warehouse.
+    recalledTransport(creep) {
+        const cargo = Object.keys(creep.store).find((res) => amount(creep, res) > 0);
+        if (cargo) {
+            const sink =
+                (cargo === RESOURCE_ENERGY && this.fillTarget(creep)) ||
+                this.stock.find((s) => this.freight.space(s, cargo) > 0);
+            if (sink && this.freight.deliver(creep, sink, cargo)) return;
+        } else if (free(creep, RESOURCE_ENERGY) > 0) {
+            const from = nearest(
+                creep,
+                [...this.loose, ...this.bins].filter(
+                    (o) =>
+                        (o.resourceType === RESOURCE_ENERGY || amount(o) > 0) &&
+                        this.freight.supply(o, RESOURCE_ENERGY) > 0
+                )
+            );
+            if (from && this.freight.collect(creep, from, RESOURCE_ENERGY)) return;
+        }
+        this.clearStockAccess(creep);
+    }
+    clearStockAccess(creep) {
+        if (!this.stock.some((s) => creep.pos.getRangeTo(s) <= 1)) return;
+        const candidates = [];
+        for (let x = Math.max(1, creep.pos.x - 3); x <= Math.min(48, creep.pos.x + 3); x++) {
+            for (let y = Math.max(1, creep.pos.y - 3); y <= Math.min(48, creep.pos.y + 3); y++) {
+                const p = new RoomPosition(x, y, this.room.name);
+                if (this.stock.every((s) => p.getRangeTo(s) > 1)) candidates.push(p);
+            }
+        }
+        const park = creep.pos.findClosestByPath(candidates, { range: 0, ignoreCreeps: false });
+        if (park) creep.moveTo(park, { range: 0, maxRooms: 1, reusePath: 3 });
+    }
     miner(creep, mineral = false) {
         const source = mineral
             ? this.minerals[0]

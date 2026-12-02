@@ -67,6 +67,7 @@ async function run() {
             );
         if (process.argv[2] === 'industry') return await require('./private-industry.cjs')(server, bot, name);
         if (process.argv[2] === 'remote') return await require('./private-remote.cjs')(server, bot, name);
+        if (process.argv[2] === 'storage') return await require('./private-storage.cjs')(server, bot, name);
         if (process.argv[2] === 'campaign') return await require('./private-campaign.cjs')(server, bot, name);
         await server.start();
         const evidence = {};

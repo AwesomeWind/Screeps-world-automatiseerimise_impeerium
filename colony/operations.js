@@ -244,9 +244,12 @@ export class Expeditions {
                 return;
             }
             if (!atHome) return travel(creep, ctx.room.name);
-            if (amount(creep)) return ctx.hauler(creep);
+            if (ctx.stock.length && ['pioneer', 'prospector', 'courier'].includes(m.role))
+                return ctx.recalledTransport(creep);
             if (m.role === 'pioneer' || m.role === 'prospector') return ctx.worker(creep);
+            if (amount(creep)) return ctx.hauler(creep);
             if (m.role === 'raider') return ctx.guard(creep, nearest(creep, ctx.hostiles));
+            ctx.clearStockAccess(creep);
             return;
         }
         if (m.role === 'courier') {
