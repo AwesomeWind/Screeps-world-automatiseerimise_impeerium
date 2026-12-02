@@ -2,8 +2,8 @@ import { Freight, act, amount, free, nearest } from './logistics.js';
 import { Population, canServe } from './population.js';
 
 export class RoomEconomy {
-    constructor(room, members, policy, memory) {
-        Object.assign(this, { room, members, policy, memory });
+    constructor(room, members, policy, memory, controllerAccess) {
+        Object.assign(this, { room, members, policy, memory, controllerAccess });
         this.structures = room.find(FIND_STRUCTURES);
         this.owned = this.structures.filter((s) => s.my && (!s.isActive || s.isActive()));
         this.spawns = this.byType(STRUCTURE_SPAWN);
@@ -21,7 +21,8 @@ export class RoomEconomy {
         this.energy = this.stock.reduce((n, s) => n + amount(s), 0);
         this.freight = new Freight(room, members);
         this.population = new Population(this);
-        this.summary = { tick: Game.time, energy: this.energy };
+        this.summary = { tick: Game.time, energy: this.energy, controllerAccess };
+        if (!controllerAccess) this.summary.controllerBlock = 'controller_access_required';
         this.assess();
     }
     byType(type) {
@@ -105,7 +106,8 @@ export class RoomEconomy {
             if (old) old.memory.colony.source = source.id;
             p.need('miner', 1, 85, 'source_income', { source: source.id });
         }
-        p.need('worker', Math.max(1, policy.workers), 65, 'construction_and_upgrade');
+        if (this.controllerAccess || this.sites.length || this.repairTargets().length)
+            p.need('worker', Math.max(1, policy.workers), 65, 'construction_and_upgrade');
         p.need('hauler', Math.max(1, this.sources.length), 68, 'carry_capacity');
         const mineral = this.minerals[0];
         if (
@@ -173,7 +175,8 @@ export class RoomEconomy {
             mem.working = true;
         if (!mem.working) return this.gather(creep);
         const ctrl = this.room.controller;
-        if (ctrl.ticksToDowngrade < 3000) return act(creep, 'upgradeController', ctrl);
+        if (this.controllerAccess && ctrl.ticksToDowngrade < 3000)
+            return act(creep, 'upgradeController', ctrl);
         const target = this.fillTarget(creep);
         if (
             target &&
@@ -188,23 +191,24 @@ export class RoomEconomy {
             this.sites.filter((s) => s.structureType === STRUCTURE_SPAWN)
         );
         if (spawnSite) return act(creep, 'build', spawnSite);
-        if (ctrl.level === 1 && this.spawns.length) return act(creep, 'upgradeController', ctrl);
+        if (this.controllerAccess && ctrl.level === 1 && this.spawns.length)
+            return act(creep, 'upgradeController', ctrl);
         const site = nearest(creep, this.sites);
         if (site) return act(creep, 'build', site);
-        const broken = nearest(
-            creep,
-            this.structures.filter(
-                (s) =>
-                    (s.my || [STRUCTURE_CONTAINER, STRUCTURE_ROAD].includes(s.structureType)) &&
-                    s.hits <
-                        Math.min(
-                            s.hitsMax * 0.65,
-                            [STRUCTURE_RAMPART, STRUCTURE_WALL].includes(s.structureType) ? 50000 : Infinity
-                        )
-            )
-        );
+        const broken = nearest(creep, this.repairTargets());
         if (broken) return act(creep, 'repair', broken);
-        return act(creep, 'upgradeController', ctrl);
+        if (this.controllerAccess) return act(creep, 'upgradeController', ctrl);
+    }
+    repairTargets() {
+        return (this.repairs ||= this.structures.filter(
+            (s) =>
+                (s.my || [STRUCTURE_CONTAINER, STRUCTURE_ROAD].includes(s.structureType)) &&
+                s.hits <
+                    Math.min(
+                        s.hitsMax * 0.65,
+                        [STRUCTURE_RAMPART, STRUCTURE_WALL].includes(s.structureType) ? 50000 : Infinity
+                    )
+        ));
     }
     hauler(creep) {
         const res = Object.keys(creep.store).find((k) => amount(creep, k) > 0);

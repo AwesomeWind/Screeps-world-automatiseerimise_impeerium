@@ -12,9 +12,11 @@ function mark(op, status, reason) {
 }
 
 export class Expeditions {
-    constructor(state, contexts) {
+    constructor(state, contexts, claims, cpu) {
         this.state = state;
         this.contexts = contexts;
+        this.claims = claims;
+        this.cpu = cpu;
         this.owned = new Set(contexts.map((c) => c.room.name));
         for (const op of Object.values(state.operations))
             if (!this.owned.has(op.home)) mark(op, 'paused', 'lost_home');
@@ -46,6 +48,8 @@ export class Expeditions {
     plan(ctx) {
         const { intel, operations } = this.state;
         const home = ctx.room.name;
+        const cpuAvailable = this.cpu.allowNew(ctx.policy);
+        ctx.summary.expansionBudget = cpuAvailable ? 'available' : 'cpu_pressure';
         const neighbors = Object.values(Game.map.describeExits(home) || {}).filter(Boolean);
         const username = ctx.room.controller.owner?.username;
         const local = () => Object.values(operations).filter((o) => o.home === home);
@@ -54,12 +58,17 @@ export class Expeditions {
                 (o) => o.home !== home && o.target === name && o.status === 'active' && o.kind === kind
             );
         const choose = (kind, names, limit, reason) => {
-            const candidates =
-                kind === 'scout' || ctx.canInvest
-                    ? names
-                    : names.filter((name) => operations[[home, kind, name].join('/')]?.status === 'active');
+            const candidates = names.filter((name) => {
+                if (
+                    operations[[home, kind, name].join('/')]?.status === 'active' ||
+                    (kind === 'colony' && this.owned.has(name))
+                )
+                    return true;
+                return cpuAvailable && (kind === 'scout' || ctx.canInvest);
+            });
             for (const name of candidates.slice(0, limit)) {
                 const id = [home, kind, name].join('/');
+                if (kind === 'colony' && !this.owned.has(name) && !this.claims.authorize(id)) continue;
                 const op = (operations[id] ||= { id, home, kind, target: name, created: Game.time });
                 mark(op, 'active', reason);
                 selected.add(id);
@@ -102,11 +111,17 @@ export class Expeditions {
             );
             const otherClaims = others.filter((o) => !this.owned.has(o.target)).length;
             const newClaims =
-                ctx.room.energyCapacityAvailable < 650
+                !ctx.controllerAccess || ctx.room.energyCapacityAvailable < 650
                     ? []
                     : safe
                           .filter((n) => permitted(n) && !occupied(n, 'colony') && !occupied(n, 'remote'))
-                          .slice(0, Math.max(0, Game.gcl.level - this.owned.size - otherClaims));
+                          .slice(
+                              0,
+                              Math.max(
+                                  0,
+                                  Game.gcl.level - this.owned.size - this.claims.remoteOwned - otherClaims
+                              )
+                          );
             choose(
                 'colony',
                 [...colonies, ...newClaims],
@@ -164,11 +179,13 @@ export class Expeditions {
                     mark(
                         op,
                         'paused',
-                        !ctx.canInvest
-                            ? ctx.summary.reason
-                            : intel[op.target]?.unsafe || intel[op.target]?.dangerUntil > Game.time
-                              ? 'route_threat'
-                              : 'policy_or_target'
+                        op.kind === 'colony' && !ctx.controllerAccess && !this.owned.has(op.target)
+                            ? 'controller_access_required'
+                            : !ctx.canInvest
+                              ? ctx.summary.reason
+                              : intel[op.target]?.unsafe || intel[op.target]?.dangerUntil > Game.time
+                                ? 'route_threat'
+                                : 'policy_or_target'
                     );
                 continue;
             }
@@ -185,7 +202,11 @@ export class Expeditions {
                 for (const source of intel[op.target].sources)
                     need('prospector', 1, 46, 'remote_source', { source });
                 need('courier', Math.max(1, intel[op.target].sources.length), 47, 'remote_transport');
-                if (ctx.room.energyCapacityAvailable >= 650 && intel[op.target].reservedFor < 1000)
+                if (
+                    ctx.controllerAccess &&
+                    ctx.room.energyCapacityAvailable >= 650 &&
+                    intel[op.target].reservedFor < 1000
+                )
                     need('reserver', 1, 38, 'reserve_remote');
             }
         }
@@ -200,6 +221,10 @@ export class Expeditions {
         const m = creep.memory.colony,
             op = this.state.operations[m.operation];
         const atHome = creep.room.name === ctx.room.name;
+        if (!ctx.controllerAccess && (m.role === 'claimer' || m.role === 'reserver')) {
+            if (!atHome) travel(creep, ctx.room.name);
+            return;
+        }
         if (!op || op.status !== 'active') {
             const { x, y } = creep.pos;
             const onExit = x === 0 || y === 0 || x === 49 || y === 49;

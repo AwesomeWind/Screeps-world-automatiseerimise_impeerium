@@ -1,0 +1,180 @@
+// Each shard writes only its own InterShardMemory. A request needs a matching reply
+// from every running peer. Lamport order breaks simultaneous requests without relying
+// on Game.time (different shard clocks). Holding the grant spans spawn and travel.
+const FIELD = 'colonyClaimsV1';
+const validCount = (n) => Number.isSafeInteger(n) && n >= 0;
+const plain = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const strings = (value) => Array.isArray(value) && value.every((n) => typeof n === 'string');
+const validCensus = (value) => plain(value) && Object.values(value).every(strings);
+function unpack(raw) {
+    const document = raw ? JSON.parse(raw) : {};
+    if (!plain(document)) throw Error('foreign_format');
+    const v = document[FIELD];
+    if (
+        v !== undefined &&
+        (!plain(v) ||
+            !validCount(v.clock) ||
+            !strings(v.owned) ||
+            !strings(v.pending) ||
+            !plain(v.replies) ||
+            !strings(v.members) ||
+            (v.census !== null && !validCensus(v.census)) ||
+            !Number.isFinite(v.seenAt) ||
+            (v.request &&
+                (!validCount(v.request.seq) ||
+                    typeof v.request.id !== 'string' ||
+                    typeof v.request.held !== 'boolean')))
+    )
+        throw Error('invalid_claim_record');
+    return { document, v };
+}
+function precedes(a, an, b, bn) {
+    return a.seq < b.seq || (a.seq === b.seq && an < bn);
+}
+export class ClaimLedger {
+    constructor(state, owned) {
+        this.owned = owned;
+        this.remoteOwned = 0;
+        this.peers = {};
+        this.voters = [];
+        this.requested = false;
+        this.reason = 'available';
+        this.name = Game.shard?.name;
+        const limits = Game.cpu.shardLimits || {};
+        const known = (state.knownShards ||= {});
+        const seed = state.initialShardRooms;
+        const names = new Set([...Object.keys(limits), ...Object.keys(known), ...Object.keys(seed || {})]);
+        names.delete(this.name);
+        if (typeof InterShardMemory === 'undefined' || !this.name) {
+            if (names.size || (this.name && Object.keys(limits).length))
+                this.error = 'intershard_unavailable';
+            return;
+        }
+        try {
+            const raw = InterShardMemory.getLocal();
+            const { document, v } = unpack(raw);
+            this.document = document;
+            this.lastRaw = raw;
+            this.local = v || { clock: 0, replies: {}, pending: [], request: null, seenAt: 0 };
+            this.local.owned = [...owned].sort();
+            this.local.census = validCensus(seed) ? seed : null;
+            const censuses = this.local.census ? [this.local.census] : [];
+            const missing = [];
+            for (const n of this.local.members || []) if (n !== this.name) names.add(n);
+            for (const n of names) {
+                known[n] ||= 1;
+                const peer = unpack(InterShardMemory.getRemote(n)).v;
+                if (peer) {
+                    known[n] = 2;
+                    this.peers[n] = peer;
+                    this.remoteOwned += peer.owned.length;
+                    this.local.clock = Math.max(this.local.clock, peer.clock);
+                    for (const member of peer.members) if (member !== this.name) names.add(member);
+                    if (peer.census) censuses.push(peer.census);
+                } else missing.push(n);
+                if (limits[n] > 0 || peer?.request || peer?.pending.length) this.voters.push(n);
+            }
+            this.local.members = [this.name, ...names].sort();
+            for (const n of missing) {
+                const counts = censuses.filter((c) => Array.isArray(c[n])).map((c) => c[n].length);
+                if (limits[n] > 0 || known[n] === 2) this.error = 'waiting_for_shard:' + n;
+                else if (counts.length) this.remoteOwned += Math.max(...counts);
+                else this.error = 'missing_shard_census:' + n;
+            }
+            // shardLimits may omit EVERY zero-CPU shard. A verified initial roster
+            // includes offline rooms that the game runtime cannot enumerate locally.
+            if (Object.keys(limits).length && !censuses.length) this.error = 'initial_census_required';
+            this.publish();
+        } catch {
+            // Keep the last complete record when any peer cannot be decoded.
+            this.local = null;
+            this.error = 'intershard_unreadable';
+        }
+    }
+    publish() {
+        if (!this.local) return;
+        try {
+            if (Date.now() - this.local.seenAt >= 30000) this.local.seenAt = Date.now();
+            this.document[FIELD] = this.local;
+            const raw = JSON.stringify(this.document);
+            if (raw.length > 100000) throw Error('record_too_large');
+            if (raw !== this.lastRaw) {
+                InterShardMemory.setLocal(raw);
+                this.lastRaw = raw;
+            }
+        } catch {
+            this.error = 'intershard_unwritable';
+        }
+    }
+    authorize(id) {
+        if (this.error) {
+            this.reason = this.error;
+            return false;
+        }
+        if (!this.local) return true;
+        this.requested = true;
+        if (!this.local.request) {
+            const seq = ++this.local.clock;
+            this.local.request = { seq, id: [this.name, Game.time, seq].join('/'), held: false };
+            this.publish();
+        }
+        const req = this.local.request;
+        for (const n of this.voters) {
+            const p = this.peers[n];
+            if (!p || Date.now() - p.seenAt > 180000 || p.replies[this.name] !== req.id) {
+                this.reason = 'awaiting_claim_reply:' + n;
+                return false;
+            }
+            // Finish previously admitted work before yielding to a waiting shard.
+            if (req.held && p.request && !this.local.pending.includes(id) && !this.admitted?.has(id)) {
+                this.reason = 'yielding_claim_turn';
+                return false;
+            }
+        }
+        if (!req.held) {
+            req.held = true;
+            this.publish();
+        }
+        (this.admitted ||= new Set()).add(id);
+        return !this.error;
+    }
+    finish(operations) {
+        this.pending = Object.values(operations)
+            .filter((o) => o.kind === 'colony' && o.status === 'active' && !this.owned.has(o.target))
+            .map((o) => o.id)
+            .sort();
+        if (!this.local) return;
+        this.local.pending = this.pending;
+        if (!this.requested || (this.local.request?.held && !this.local.pending.length))
+            this.local.request = null;
+        const own = this.local.request;
+        for (const [n, p] of Object.entries(this.peers)) {
+            if (!p.request) delete this.local.replies[n];
+            else if (!own || (!own.held && precedes(p.request, n, own, this.name)))
+                this.local.replies[n] = p.request.id;
+        }
+        this.publish();
+    }
+    status() {
+        const otherPending = Object.values(this.peers).reduce((sum, p) => sum + p.pending.length, 0);
+        const free = this.error
+            ? null
+            : Math.max(
+                  0,
+                  Game.gcl.level - this.owned.size - this.remoteOwned - this.pending.length - otherPending
+              );
+        return {
+            reason: this.error || this.reason,
+            free,
+            localOwned: this.owned.size,
+            remoteOwned: this.remoteOwned,
+            pending: this.pending,
+            peers: Object.fromEntries(
+                Object.entries(this.peers).map(([n, p]) => [
+                    n,
+                    { owned: p.owned, pending: p.pending, seenAt: p.seenAt }
+                ])
+            )
+        };
+    }
+}

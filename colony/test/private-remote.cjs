@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { TerrainMatrix } = require('screeps-server-mockup');
 
-module.exports = async function verifyRemote(server, bot, home) {
+async function prepareRemote(server, bot, home) {
     const world = server.world,
         db = server.common.storage.db,
         target = 'W1N2';
@@ -33,6 +33,12 @@ module.exports = async function verifyRemote(server, bot, home) {
         hitsMax: 10000
     });
     await server.start();
+}
+
+module.exports = async function verifyRemote(server, bot, home) {
+    const world = server.world,
+        target = 'W1N2';
+    await prepareRemote(server, bot, home);
     const evidence = {};
     let prior = {},
         returner;
@@ -94,3 +100,4 @@ module.exports = async function verifyRemote(server, bot, home) {
     }
     assert.fail('Remote acceptance incomplete: ' + JSON.stringify(evidence));
 };
+module.exports.prepareRemote = prepareRemote;

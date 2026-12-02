@@ -51,6 +51,16 @@ Colony.boost('worker-name', 'LH') // 给有相应身体部件的 creep 登记 bo
 - 工业从可用建筑、配方、原料及身体部件判断可执行性。高级商品需要已获得相应等级及效果的 Factory。Terminal 优先支援其他房间的能源和工业原料，出售再核对库存和交易能耗。
 - 实现入口为 `main.js`。策略、房间经济、人口、运输、城市、远征和工业分别位于同目录的模块。使用 `Memory.colony` 保存战略、布局、情报、行动和房间摘要。
 
+## 分片预算、权限与殖民名额
+
+`Colony.runtime()` 返回当前分片、控制器权限、CPU 窗口摘要和账户殖民名额。CPU 每 25 个样本更新一次摘要，保存最近 951–1000 个样本（首次启动逐步积累）。查看 `mean`、`p95`、`bucketPerTick`、`modules` 和 `byRoom`。房间成本按负责该行动的母房归集；两项分片级开销是情报扫描和名额协调。窗口中的房间数与外矿数范围可用于选择负载相近的窗口，`missingTicks` 是窗口内缺失的 tick 数。脚本计量截至 loop 内采样点，服务器整 tick 开销应通过官方 CPU 流校验。
+
+常态可选任务使用 `Game.cpu.limit` 分配的份额，为居民行动留余量。建设规划可在有 bucket 时临时借用预算，上限同时受 `tickLimit` 约束。至少 25 个样本之后，若平均 CPU 达到配额的 90%，或窗口内 bucket 明显持续下降，暂停新外部投入。防御、采运、孵化和已有拓荒支援保留，房间能源、敌情和人工策略仍决定是否继续当前行动。使用 `Game.shard.access` 检查控制器权限；失去权限时停止预定、占领和升级，继续允许的工作。权限恢复后自动重新评估。
+
+GCL 按账户计算。多分片各自在 `InterShardMemory` 的 JSON 字段 `colonyClaimsV1` 公布己方房间、未完成的占领和请求回执。各分片只写本地记录。新占领申请按逻辑序号和分片名排队，得到所有参与运行分片对本轮请求的回执后才放行，直到占领结算或取消才释放。遇到断线、过时回执或无法解析的频道时，新的占领等待；已占领房间继续建站。此协议覆盖运行同一协调协议的 Bot。人工占领也可能消耗 GCL，游戏的最终裁决仍然适用。
+
+首次在官方持久世界安装时，从官方账户房间接口 `/api/user/rooms?id=<userId>` 读取完整 `shards` 对象，并在首个活跃分片设置 `Memory.colony.initialShardRooms` 为该对象（包含空分片）。停用 CPU 的旧分片也可能持有房间；此清单只为尚未发布过 Bot 报告的停用分片提供初始值。有过报告的分片优先使用其实际持有数及未完成申请。新启用的分片从已有运行分片发现清单。若全部活跃分片均无清单，控制台报告 `initial_census_required`。完全单机、没有分片接口的私服采用本地 GCL 统计。
+
 ## 验收复跑
 
 仓库根目录运行 `npm test` 执行新旧回归。运行 `npm run build:colony` 后可用隔离私服对同一产物结算游戏 tick。Linux/WSL 下把引擎依赖安装到独立目录：
@@ -62,6 +72,10 @@ node --no-node-snapshot colony/test/private-server.cjs
 node --no-node-snapshot colony/test/private-server.cjs industry
 node --no-node-snapshot colony/test/private-server.cjs remote
 node --no-node-snapshot colony/test/private-server.cjs campaign
+node --no-node-snapshot colony/test/private-server.cjs cpu-local
+node --no-node-snapshot colony/test/private-server.cjs cpu-remote
 ```
 
 每次运行使用临时世界、独立端口和合成玩家。引擎和 common 固定为该私服发行版配套版本。四个场景分别核对开荒与补员、工业与订单结算、外矿运输与撤回、预定与殖民后切换进攻。最后一个场景在确认拓荒工人实际施工后，缩短首座 Spawn 的剩余工期，并使用低耐久的测试敌方 Spawn。
+
+另外两个 CPU 对照场景使用相同地图、初始库存、20 CPU 配额和 1300 tick 时长，仅改变一处外矿的开关。比较第 301–1300 tick 的 1000 个样本，并核对房间数和外矿数在窗口中保持一致。结果用于这组私服地图和负载，官方服需以真实采样复核。

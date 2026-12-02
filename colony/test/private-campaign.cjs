@@ -100,7 +100,13 @@ module.exports = async function campaign(server, bot, home) {
             ops.some((o) => o.target === enemyRoom && o.kind === 'raid' && o.status === 'complete')
         ) {
             evidence.raidComplete = tick;
-            console.log(JSON.stringify({ ticks: tick, evidence }, null, 2));
+            const cpu = memory.colony.cpuHistory.summary;
+            assert.ok(cpu.samples >= 25 && Number.isFinite(cpu.p95));
+            assert.equal(cpu.missingTicks, 0);
+            assert.ok(Object.hasOwn(cpu.byRoom, home) && Object.hasOwn(cpu.byRoom, frontier));
+            assert.equal(memory.colony.claimStatus.localOwned, 2);
+            assert.equal(memory.colony.claimStatus.pending.length, 0);
+            console.log(JSON.stringify({ ticks: tick, evidence, cpu }, null, 2));
             return;
         }
         if (tick % 250 === 0)

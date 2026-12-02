@@ -31,7 +31,8 @@ async function run() {
             terrain.set(0, i, 'wall');
             terrain.set(49, i, 'wall');
         }
-        if (['remote', 'campaign'].includes(process.argv[2])) terrain.set(25, 0, 'plain');
+        const cpuTrial = ['cpu-local', 'cpu-remote'].includes(process.argv[2]);
+        if (cpuTrial || ['remote', 'campaign'].includes(process.argv[2])) terrain.set(25, 0, 'plain');
         if (process.argv[2] === 'campaign') terrain.set(25, 49, 'plain');
         await server.world.setTerrain(name, terrain);
         await server.world.addRoomObject(name, 'controller', 18, 18, { level: 0 });
@@ -45,8 +46,11 @@ async function run() {
             room: name,
             x: 25,
             y: 25,
+            ...(cpuTrial ? { cpu: 20 } : {}),
             modules: { main: bundle }
         });
+        if (cpuTrial)
+            return await require('./private-cpu.cjs')(server, bot, name, process.argv[2] === 'cpu-remote');
         if (process.argv[2] === 'industry') return await require('./private-industry.cjs')(server, bot, name);
         if (process.argv[2] === 'remote') return await require('./private-remote.cjs')(server, bot, name);
         if (process.argv[2] === 'campaign') return await require('./private-campaign.cjs')(server, bot, name);

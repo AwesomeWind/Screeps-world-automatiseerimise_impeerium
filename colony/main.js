@@ -4,9 +4,13 @@ import { adopt } from './population.js';
 import { planCity } from './city.js';
 import { Expeditions } from './operations.js';
 import { Production, requestBoost } from './industry.js';
+import { CpuBudget } from './cpu.js';
+import { ClaimLedger } from './claims.js';
 
 export function loop() {
     const state = colonyMemory();
+    const cpu = new CpuBudget(state);
+    const controllerAccess = Game.shard?.access !== false;
     const strategy = new Strategy(state.strategy);
     global.Colony = {
         policy: (room) => strategy.policy(room),
@@ -15,6 +19,12 @@ export function loop() {
         save: (name) => strategy.save(name),
         use: (name) => strategy.use(name),
         status: (room) => state.rooms[room]?.summary,
+        runtime: () => ({
+            shard: Game.shard?.name,
+            controllerAccess,
+            cpu: state.cpuHistory.summary,
+            claims: state.claimStatus
+        }),
         boost: (name, resource) => requestBoost(state, name, resource)
     };
     const rooms = Object.values(Game.rooms).filter((room) => room.controller?.my);
@@ -24,36 +34,56 @@ export function loop() {
         const assignment = adopt(creep, names);
         if (assignment) groups.get(assignment.home)?.push(creep);
     }
-    const contexts = rooms.map((room) => {
-        const memory = (state.rooms[room.name] ||= {});
-        return new RoomEconomy(room, groups.get(room.name), strategy.policy(room.name).values, memory);
-    });
-    const expeditions = new Expeditions(state, contexts);
+    const contexts = rooms.map((room) =>
+        cpu.measure(
+            'rooms',
+            () => {
+                const memory = (state.rooms[room.name] ||= {});
+                return new RoomEconomy(
+                    room,
+                    groups.get(room.name),
+                    strategy.policy(room.name).values,
+                    memory,
+                    controllerAccess
+                );
+            },
+            room.name
+        )
+    );
+    const claims = cpu.measure('claims', () => new ClaimLedger(state, new Set(names)));
+    const expeditions = cpu.measure('expeditions', () => new Expeditions(state, contexts, claims, cpu));
     const production = new Production(state, contexts);
     for (const ctx of contexts) {
-        ctx.defend();
-        ctx.planPopulation();
-        expeditions.plan(ctx);
-        ctx.population.spawn();
+        cpu.measure('defense', () => ctx.defend(), ctx.room.name);
+        cpu.measure('population', () => ctx.planPopulation(), ctx.room.name);
+        cpu.measure('expeditions', () => expeditions.plan(ctx), ctx.room.name);
+        cpu.measure('population', () => ctx.population.spawn(), ctx.room.name);
     }
+    cpu.measure('claims', () => claims.finish(state.operations));
+    state.claimStatus = claims.status();
     const boostTargets = new Set();
     for (const ctx of contexts) {
-        const available =
-            Game.cpu.bucket >= ctx.policy.cpuFloor && Game.cpu.getUsed() < Game.cpu.tickLimit * 0.6;
-        if (available) for (const name of production.plan(ctx)) boostTargets.add(name);
+        if (cpu.optional(ctx.policy))
+            for (const name of cpu.measure('industry', () => production.plan(ctx), ctx.room.name))
+                boostTargets.add(name);
     }
     for (const ctx of contexts) {
-        if (Game.cpu.getUsed() < Game.cpu.tickLimit * 0.65) production.trade(ctx);
-        for (const creep of ctx.members) {
-            if (creep.spawning || boostTargets.has(creep.name)) continue;
-            if (creep.memory.colony.operation) expeditions.run(creep, ctx);
-            else ctx.runResident(creep);
-        }
+        if (cpu.optional(ctx.policy)) cpu.measure('market', () => production.trade(ctx), ctx.room.name);
+        cpu.measure(
+            'creeps',
+            () => {
+                for (const creep of ctx.members) {
+                    if (creep.spawning || boostTargets.has(creep.name)) continue;
+                    if (creep.memory.colony.operation) expeditions.run(creep, ctx);
+                    else ctx.runResident(creep);
+                }
+            },
+            ctx.room.name
+        );
         ctx.memory.summary = ctx.summary;
     }
     for (const ctx of contexts) {
-        if (Game.cpu.bucket >= ctx.policy.cpuFloor && Game.cpu.getUsed() < Game.cpu.tickLimit * 0.75)
-            planCity(ctx);
+        if (cpu.optional(ctx.policy, true)) cpu.measure('planning', () => planCity(ctx), ctx.room.name);
     }
     if (Game.time % 100 === 0) {
         const pending = new Set(contexts.flatMap((ctx) => ctx.memory.pending.map((req) => req.name)));
@@ -63,4 +93,5 @@ export function loop() {
             if (Object.keys(entry).every((key) => key === '_move')) delete Memory.creeps[name];
         }
     }
+    cpu.finish(rooms.length, state.operations);
 }
