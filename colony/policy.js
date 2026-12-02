@@ -1,6 +1,7 @@
 const defaults = {
     remoteLimit: 0,
     colonyLimit: 0,
+    colonyTarget: '',
     raidLimit: 0,
     scout: true,
     reserveEnergy: 12000,
@@ -38,6 +39,7 @@ function check(key, value) {
     if (key === 'reaction' && !Object.values(REACTIONS).some((row) => Object.values(row).includes(value)))
         throw Error('Unknown reaction');
     if (key === 'commodity' && !has(COMMODITIES, value)) throw Error('Unknown commodity');
+    if (key === 'colonyTarget' && value && !roomName(value)) throw Error('Invalid colony target');
 }
 
 export class Strategy {

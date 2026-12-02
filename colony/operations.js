@@ -86,10 +86,12 @@ export class Expeditions {
             ctx.energy >= ctx.policy.reserveEnergy &&
             ctx.summary.reason !== 'haul_backlog';
         if (ctx.canInvest || canMaintain) {
+            const permitted = (name) => !ctx.policy.colonyTarget || name === ctx.policy.colonyTarget;
             const colonies = local()
                 .filter(
                     (o) =>
                         o.kind === 'colony' &&
+                        permitted(o.target) &&
                         this.owned.has(o.target) &&
                         !(intel[o.target]?.dangerUntil > Game.time) &&
                         !this.contexts.find((c) => c.room.name === o.target)?.spawns.length
@@ -103,7 +105,7 @@ export class Expeditions {
                 ctx.room.energyCapacityAvailable < 650
                     ? []
                     : safe
-                          .filter((n) => !occupied(n, 'colony') && !occupied(n, 'remote'))
+                          .filter((n) => permitted(n) && !occupied(n, 'colony') && !occupied(n, 'remote'))
                           .slice(0, Math.max(0, Game.gcl.level - this.owned.size - otherClaims));
             choose(
                 'colony',

@@ -191,3 +191,32 @@ assert.equal(
     targets[0].name,
     'observing scout must clear the border into the safe room'
 );
+// A single authorized destination stays binding after claim, construction and global resets.
+const base = homes[0],
+    destination = room('W3N2', 0, false);
+Game.map.describeExits = (name) => (name === base.name ? { 1: targets[0].name, 3: destination.name } : {});
+Colony.set('colonyTarget', destination.name, base.name);
+assert.throws(() => Colony.set('colonyTarget', 'anywhere', base.name));
+Game.time++;
+loop();
+assert.deepEqual(
+    operations()
+        .filter((o) => o.home === base.name && o.kind === 'colony' && o.status === 'active')
+        .map((o) => o.target),
+    [destination.name]
+);
+destination.controller.my = true;
+destination.controller.owner = { username: 'me' };
+destination.controller.level = 1;
+Game.time++;
+loop();
+assert.ok(
+    operations().some((o) => o.target === destination.name && o.kind === 'colony' && o.status === 'active')
+);
+structure(destination, 'spawn');
+Game.time++;
+loop();
+assert.equal(
+    operations().filter((o) => o.home === base.name && o.kind === 'colony' && o.status === 'active').length,
+    0
+);

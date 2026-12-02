@@ -37,6 +37,7 @@ Colony.boost('worker-name', 'LH') // 给有相应身体部件的 creep 登记 bo
 | `reserveEnergy` | 房间 storage 与 terminal 的合计能量保留量，也是判断对外投入的条件 |
 | `workers`、`defenders`、`buildSites` | 通用工人目标数、防御编制和同时开放的工地数。平时最低防御配置在出现威胁时征募 |
 | `scout`、`remoteLimit`、`colonyLimit`、`raidLimit` | 侦察开关、每母房外矿数、同时进行的殖民数和每母房攻击行动数 |
+| `colonyTarget` | 指定允许殖民的邻房。空字符串允许自动选房。指定后即使该房建成，也只允许这一目标。 |
 | `industry`、`reaction`、`commodity`、`stockTarget` | 工业开关、Lab 与 Factory 的目标产品和库存目标。所选配方使用游戏常量校验 |
 | `trade`、`saleReserve`、`energyPrice` | 出售开关、基础保留库存，以及评估交易费用时每单位能量的 credits 估值 |
 | `cpuFloor` | CPU bucket 低于此值时延后工业、市场和城市规划 |
