@@ -6,6 +6,8 @@ import { Expeditions } from './operations.js';
 import { Production, requestBoost } from './industry.js';
 import { CpuBudget } from './cpu.js';
 import { ClaimLedger } from './claims.js';
+import { ShardChannel } from './shard-channel.js';
+import { AccountResources } from './account.js';
 
 export function loop() {
     const state = colonyMemory();
@@ -50,7 +52,12 @@ export function loop() {
             room.name
         )
     );
-    const claims = cpu.measure('claims', () => new ClaimLedger(state, new Set(names)));
+    const channel = typeof InterShardMemory === 'undefined' ? null : new ShardChannel(InterShardMemory);
+    const account = new AccountResources(state, cpu, channel, contexts);
+    global.Colony.account = () => account.view();
+    global.Colony.configureAccount = (patch) => account.configure(patch);
+    global.Colony.resolveAccount = (id) => account.resolve(id);
+    const claims = cpu.measure('claims', () => new ClaimLedger(state, new Set(names), channel));
     const expeditions = cpu.measure('expeditions', () => new Expeditions(state, contexts, claims, cpu));
     const production = new Production(state, contexts);
     for (const ctx of contexts) {
@@ -93,5 +100,12 @@ export function loop() {
             if (Object.keys(entry).every((key) => key === '_move')) delete Memory.creeps[name];
         }
     }
+    cpu.measure('account', () => {
+        try {
+            account.run();
+        } catch (e) {
+            state.accountResources.decision = 'account_error: ' + e.message;
+        }
+    });
     cpu.finish(rooms.length, state.operations);
 }

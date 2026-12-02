@@ -47,10 +47,24 @@ async function run() {
             x: 25,
             y: 25,
             ...(cpuTrial ? { cpu: 20 } : {}),
-            modules: { main: bundle }
+            // Local driver names its shard after the host. Model the designated account authority
+            // for this fixture; the bot module and market settlement engine run unchanged.
+            modules: ['account', 'account-raw'].includes(process.argv[2])
+                ? {
+                      main: 'const bot=require("colony");exports.loop=()=>{Game.shard.name="shard3";bot.loop();};',
+                      colony: bundle
+                  }
+                : { main: bundle }
         });
         if (cpuTrial)
             return await require('./private-cpu.cjs')(server, bot, name, process.argv[2] === 'cpu-remote');
+        if (['account', 'account-raw'].includes(process.argv[2]))
+            return await require('./private-account.cjs')(
+                server,
+                bot,
+                name,
+                process.argv[2] === 'account-raw'
+            );
         if (process.argv[2] === 'industry') return await require('./private-industry.cjs')(server, bot, name);
         if (process.argv[2] === 'remote') return await require('./private-remote.cjs')(server, bot, name);
         if (process.argv[2] === 'campaign') return await require('./private-campaign.cjs')(server, bot, name);

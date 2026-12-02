@@ -32,7 +32,8 @@ function precedes(a, an, b, bn) {
     return a.seq < b.seq || (a.seq === b.seq && an < bn);
 }
 export class ClaimLedger {
-    constructor(state, owned) {
+    constructor(state, owned, channel) {
+        this.channel = channel;
         this.owned = owned;
         this.remoteOwned = 0;
         this.peers = {};
@@ -45,13 +46,13 @@ export class ClaimLedger {
         const seed = state.initialShardRooms;
         const names = new Set([...Object.keys(limits), ...Object.keys(known), ...Object.keys(seed || {})]);
         names.delete(this.name);
-        if (typeof InterShardMemory === 'undefined' || !this.name) {
+        if (!channel || !this.name) {
             if (names.size || (this.name && Object.keys(limits).length))
                 this.error = 'intershard_unavailable';
             return;
         }
         try {
-            const raw = InterShardMemory.getLocal();
+            const raw = channel.getLocal();
             const { document, v } = unpack(raw);
             this.document = document;
             this.lastRaw = raw;
@@ -63,7 +64,7 @@ export class ClaimLedger {
             for (const n of this.local.members || []) if (n !== this.name) names.add(n);
             for (const n of names) {
                 known[n] ||= 1;
-                const peer = unpack(InterShardMemory.getRemote(n)).v;
+                const peer = unpack(channel.getRemote(n)).v;
                 if (peer) {
                     known[n] = 2;
                     this.peers[n] = peer;
@@ -99,7 +100,7 @@ export class ClaimLedger {
             const raw = JSON.stringify(this.document);
             if (raw.length > 100000) throw Error('record_too_large');
             if (raw !== this.lastRaw) {
-                InterShardMemory.setLocal(raw);
+                this.channel.setLocal(raw);
                 this.lastRaw = raw;
             }
         } catch {

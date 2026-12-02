@@ -33,6 +33,26 @@ export class CpuBudget {
             Math.min(this.cpu.limit * 0.85 + extra - residents, this.cpu.tickLimit * 0.75)
         );
     }
+    pixelForecast(policy, floor, busy) {
+        const summary = this.history.summary;
+        const mature = summary?.samples >= 25 && summary.limit === this.cpu.limit && !summary.missingTicks;
+        const headroom = mature ? this.cpu.limit - summary.mean : null;
+        const after = Math.max(0, this.cpu.bucket - policy.cost);
+        const recovery = headroom > 0 ? Math.ceil(Math.max(0, floor - after) / headroom) : null;
+        let reason = 'ready';
+        if (typeof this.cpu.generatePixel !== 'function') reason = 'api_unavailable';
+        else if (!mature) reason = 'insufficient_cpu_samples';
+        else if (busy) reason = 'room_or_expedition_needs_reserve';
+        else if (this.pressure || !(headroom > 0)) reason = 'cpu_pressure';
+        else if (this.cpu.bucket < policy.cost) reason = 'bucket_not_ready';
+        else if (recovery > policy.maxRecoveryTicks) reason = 'recovery_too_long';
+        return {
+            reason,
+            cost: policy.cost,
+            recoveryTicks: recovery,
+            refillTicks: headroom > 0 ? Math.ceil((10000 - after) / headroom) : null
+        };
+    }
     measure(name, work, room) {
         const start = this.cpu.getUsed();
         const value = work();

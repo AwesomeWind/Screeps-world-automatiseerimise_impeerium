@@ -61,6 +61,29 @@ GCL 按账户计算。多分片各自在 `InterShardMemory` 的 JSON 字段 `col
 
 首次在官方持久世界安装时，从官方账户房间接口 `/api/user/rooms?id=<userId>` 读取完整 `shards` 对象，并在首个活跃分片设置 `Memory.colony.initialShardRooms` 为该对象（包含空分片）。停用 CPU 的旧分片也可能持有房间；此清单只为尚未发布过 Bot 报告的停用分片提供初始值。有过报告的分片优先使用其实际持有数及未完成申请。新启用的分片从已有运行分片发现清单。若全部活跃分片均无清单，控制台报告 `initial_census_required`。完全单机、没有分片接口的私服采用本地 GCL 统计。
 
+## 账户道具
+
+`Colony.account()` 只读返回 Pixel、CPU Unlock、Access Key 的账户库存、credits、扣除资金底线及待执行买单预留后的可动用余额。查看 `quotes` 的 bid/ask、最优档可成交量 available 和请求批量 lot 在订单簿中可成交的 quantity、credits、average。报价通常每 50 tick 在 CPU 预算允许时刷新，quotedAt 是管理分片的 tick。assessment 记录各道具的策略判断，shards 给出各分片带时间戳的 CPU 回桶预测与权限状态，pending 和 last 展示执行及核对结果。
+
+持久世界由 shard3 统一批准账户动作。各分片上报本地情况，只有获授权的目标分片可生成 Pixel 或激活道具。账户买卖由 shard3 直接对手方成交。房间 Terminal 的 trade 覆盖只影响原有房间贸易。此版本上线时五项权限全部为 false。以下示例只设置预算与报价条件，保留观察模式：
+
+```js
+Colony.configureAccount({
+    permissions: { producePixel: false, buy: false, sell: false, useCpuUnlock: false, useAccessKey: false },
+    creditFloor: 100000,
+    rules: { pixel: { stock: 10, lot: 5, minSell: 45000, maxBuy: 0 } }
+})
+Colony.account()
+```
+
+只在管理分片使用 configureAccount。配置按字段合并并整体校验。stock 是库存目标，lot 是单次上限；高于目标可卖出多余部分，低于目标可买到目标为止。买入和卖出还分别要求 buy、sell 权限及对应道具的正数限价。按实际可成交量和余额复核后，每次只执行一档订单。保留库存本身也会随使用道具而改变。
+
+Pixel 生产另行设置 pixel.shard（空字符串允许选择回桶最快的合格分片）、maxStock、minBid、cost 和 maxRecoveryTicks。默认库存上限 1，最低买价要求 0，普通生产成本 10000，恢复至低桶阈值的容许时长 200 tick。只有已取得 Deluxe 权益时才应把成本配置为 9000。回桶预测依据本地近期 CPU 余量；缺样、CPU 承压、桶不足、房间恢复、防御或殖民等情况会影响放行。生产与出售分别授权。
+
+CPU Unlock 和 Access Key 分别设置 cpuUnlock.shard、accessKey.shard 及 renewBeforeHours。默认目标为空。CPU Unlock 还要验证目标有实际 CPU 需求，shard3 单分片不会批准激活。Access Key 仅用于指定受限分片的访问，赛季报名不属于脚本执行动作。
+
+执行票据先持久化，仅可在目标分片的指定下一 tick 提交一次。买卖用库存、credits 和订单余量交叉核对，游戏暴露对应交易回执时会记录交易号。并发交易令余额无法归因时保留待核对。使用道具要核实库存及有效期，Pixel 生产要核实数量和 bucket。10 分钟未能核对时进入 needs_review，暂停后续账户动作。人工核查账户流水后，可先关闭对应权限，再调用 `Colony.resolveAccount(id)` 关闭该票据；它会留下 operator_closed 记录。管理分片离线时不自动接管。
+
 ## 验收复跑
 
 仓库根目录运行 `npm test` 执行新旧回归。运行 `npm run build:colony` 后可用隔离私服对同一产物结算游戏 tick。Linux/WSL 下把引擎依赖安装到独立目录：
@@ -74,6 +97,8 @@ node --no-node-snapshot colony/test/private-server.cjs remote
 node --no-node-snapshot colony/test/private-server.cjs campaign
 node --no-node-snapshot colony/test/private-server.cjs cpu-local
 node --no-node-snapshot colony/test/private-server.cjs cpu-remote
+node --no-node-snapshot colony/test/private-server.cjs account
+node --no-node-snapshot colony/test/private-server.cjs account-raw
 ```
 
 每次运行使用临时世界、独立端口和合成玩家。引擎和 common 固定为该私服发行版配套版本。四个场景分别核对开荒与补员、工业与订单结算、外矿运输与撤回、预定与殖民后切换进攻。最后一个场景在确认拓荒工人实际施工后，缩短首座 Spawn 的剩余工期，并使用低耐久的测试敌方 Spawn。
