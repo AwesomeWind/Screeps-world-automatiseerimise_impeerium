@@ -86,6 +86,25 @@ CPU Unlock 和 Access Key 分别设置 cpuUnlock.shard、accessKey.shard 及 ren
 
 执行票据先持久化，仅可在目标分片的指定下一 tick 提交一次。买卖用库存、credits 和订单余量交叉核对，游戏暴露对应交易回执时会记录交易号。并发交易令余额无法归因时保留待核对。使用道具要核实库存及有效期，Pixel 生产要核实数量和 bucket。10 分钟未能核对时进入 needs_review，暂停后续账户动作。人工核查账户流水后，可先关闭对应权限，再调用 `Colony.resolveAccount(id)` 关闭该票据；它会留下 operator_closed 记录。管理分片离线时不自动接管。
 
+## 售价评估（观察模式）
+
+`Colony.account().pricing` 在管理分片显示三种账户道具的评估。房间商品通过 `Colony.pricing(resource, {room, lot})` 查询。查询按需运行，历史按分片、品种和 UTC 日期缓存，最多复用 250 tick。只读取查询所需的商品及配方；评估不提交订单。现有自动出售仍使用既有交易规则。
+
+```js
+Colony.account().pricing.pixel
+Colony.pricing('pixel', {lot: 5})
+Colony.pricing('OH', {room: 'W49N41', lot: 100})
+Colony.priceRule('raw', {discount: 0.9})      // 本分片原料的观察折扣
+Colony.priceRule('Z', {manual: 20})          // 单品观察底线，单位 credits/单位
+Colony.priceRule('Z', null)                 // 删除单品例外，重新继承分类规则
+```
+
+- `account`、`raw`、`manufactured`、`other` 可按类别设 discount，也可按品种覆盖。账户道具的人工卖价读取既有 minSell；缺少人工限价时只观察。原料按分类历史参考价；制造品还比较直接原料的市场机会成本。未归类商品需人工底价。房间观察底价与房间实际交易策略独立。
+- 默认历史系数为 0.95。参考最近 14 天内最多 7 个有效完整 UTC 交易日的日均价中位数。至少要有 3 个有效日、合计 20 笔交易，且最近有效日距今天不超过 3 天。标准差高于当日均价 50% 的完整日不参与计算。今日成交另列；少于 3 笔、离散度过高或偏离中位数至少 30% 时提示警告。阈值是初始观察参数。
+- 同商品同日期出现多行时，游戏内数据缺少足够的市场来源信息，整组历史标记为 `ambiguous_dates`。稀疏、过期或缺失的数据不生成历史底价。已有明确人工底价时仍可评估，但报告保留缺失原因。
+- `floor.bases` 给出适用底线，`floor.source` 为决定本批底价的来源，`quote.net` 为本批预计净收入。房间商品按买单深度扣运输能量，使用该房 energyPrice 折算 credits，并共享可用于运输的能量预算。机会成本按相同产量比较直接原料；不足一个 Factory 批次时按整批成品数摊分。天然原料按原料处理，具有 Lab 配方的化合物按 Lab 路线估算。此成本未含工人、CPU 和建筑占用。
+- `verdict` 为 sell、wait 或 observe；`permission` 单独列出原有卖出权限。sell 仅表示评估达标。缺少报价深度、可出售库存或可靠价格依据时报告具体原因。跨多张买单的估值是假定后续仍有当前报价的估算，原 Bot 的执行入口每次只处理一张订单。
+
 ## 验收复跑
 
 仓库根目录运行 `npm test` 执行新旧回归。运行 `npm run build:colony` 后可用隔离私服对同一产物结算游戏 tick。Linux/WSL 下把引擎依赖安装到独立目录：

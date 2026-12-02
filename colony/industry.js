@@ -1,6 +1,6 @@
 import { amount, free } from './logistics.js';
 
-function reagents(product) {
+export function reagents(product) {
     for (const [a, row] of Object.entries(REACTIONS)) {
         for (const [b, result] of Object.entries(row)) if (result === product) return [a, b];
     }
@@ -199,7 +199,7 @@ class Industry {
     }
 }
 
-function affordable(max, energy, res, from, to) {
+export function affordable(max, energy, res, from, to) {
     let lo = 0,
         hi = Math.floor(max);
     while (lo < hi) {
@@ -241,10 +241,7 @@ export class Production {
     }
     terminal(ctx, industry) {
         const t = ctx.room.terminal;
-        const energy = Math.max(
-            0,
-            Math.min(amount(t), ctx.energy - ctx.policy.reserveEnergy - (industry.protected.energy || 0))
-        );
+        const energy = this.shippingEnergy(ctx, industry);
         if (!energy) return;
         for (const other of this.contexts) {
             const dest = other.room.terminal;
@@ -295,15 +292,7 @@ export class Production {
         if (!ctx.policy.trade) return;
         let best;
         for (const res of Object.keys(t.store)) {
-            const reserve =
-                ctx.policy.saleReserve +
-                (industry.protected[res] || 0) +
-                (res === RESOURCE_ENERGY ? ctx.policy.reserveEnergy : 0) +
-                ([ctx.policy.reaction, ctx.policy.commodity].includes(res) ? ctx.policy.stockTarget : 0);
-            const surplus = Math.min(
-                amount(t, res),
-                ctx.stock.reduce((n, s) => n + amount(s, res), 0) - reserve
-            );
+            const surplus = this.saleStock(ctx, industry, res).surplus;
             if (surplus <= 0) continue;
             const orders = Game.market.getAllOrders({ type: ORDER_BUY, resourceType: res }) || [];
             for (const order of orders) {
@@ -330,5 +319,27 @@ export class Production {
             ctx.summary.terminal = { action: 'sell', ...best, code };
             if (code === OK) this.sold.set(best.id, (this.sold.get(best.id) || 0) + best.n);
         }
+    }
+    shippingEnergy(ctx, industry) {
+        return Math.max(
+            0,
+            Math.min(
+                amount(ctx.room.terminal),
+                ctx.energy - ctx.policy.reserveEnergy - (industry.protected.energy || 0)
+            )
+        );
+    }
+    saleStock(ctx, industry, res) {
+        const reserve =
+            ctx.policy.saleReserve +
+            (industry.protected[res] || 0) +
+            (res === RESOURCE_ENERGY ? ctx.policy.reserveEnergy : 0) +
+            ([ctx.policy.reaction, ctx.policy.commodity].includes(res) ? ctx.policy.stockTarget : 0);
+        const stored = ctx.stock.reduce((n, s) => n + amount(s, res), 0);
+        return {
+            stored,
+            reserve,
+            surplus: Math.max(0, Math.min(amount(ctx.room.terminal, res), stored - reserve))
+        };
     }
 }

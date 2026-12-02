@@ -88,6 +88,10 @@ module.exports = async function verifyIndustry(server, bot, room) {
             await bot.console('Memory.creeps["mineral-worker"].colony.role="driller"');
             await bot.console('Colony.boost("builder","LH")');
         }
+        if (tick === 8)
+            await bot.console(
+                `Colony.priceRule("Z",{manual:1000});Memory.priceCheck=Colony.pricing("Z",{room:"${room}",lot:10})`
+            );
         if (objects.some((o) => o.store?.OH > 0)) evidence.reaction ||= tick;
         if (objects.some((o) => o.store?.battery > 0)) evidence.factory ||= tick;
         if (objects.some((o) => o.name === 'builder' && o.body.some((p) => p.boost === 'LH')))
@@ -97,6 +101,9 @@ module.exports = async function verifyIndustry(server, bot, room) {
         if (buyerTerminal.store.Z > 0 && (await db.users.findOne({ _id: bot.id })).money > 0)
             evidence.sale ||= tick;
         if (Object.keys(evidence).length === 5) {
+            assert.equal(memory.priceCheck.floor.unit, 1000);
+            assert.ok(memory.priceCheck.quote.fee > 0 && memory.priceCheck.quote.net < 10);
+            assert.notEqual(memory.priceCheck.verdict, 'sell');
             console.log(JSON.stringify({ ticks: tick, evidence }, null, 2));
             return;
         }

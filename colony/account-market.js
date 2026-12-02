@@ -1,6 +1,7 @@
 import { accountItems } from './account-policy.js';
+export const ACCOUNT_QUOTE_INTERVAL = 50;
 
-function available(order) {
+export function available(order) {
     return Math.floor(Math.min(order.amount, order.remainingAmount));
 }
 function eligible(order, resource, side) {
@@ -19,7 +20,7 @@ export function qualifyingPixelBid(id, minBid) {
     const order = id && Game.market.getOrderById(id);
     return eligible(order, 'pixel', 'buy') && order.price >= minBid;
 }
-function quoteSide(orders, resource, side, lot) {
+export function quoteSide(orders, resource, side, lot) {
     const selling = side === 'sell';
     const sorted = orders
         .filter((o) => eligible(o, resource, side))

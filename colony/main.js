@@ -8,6 +8,8 @@ import { CpuBudget } from './cpu.js';
 import { ClaimLedger } from './claims.js';
 import { ShardChannel } from './shard-channel.js';
 import { AccountResources } from './account.js';
+import { MarketPricing } from './pricing.js';
+import { accountItems } from './account-policy.js';
 
 export function loop() {
     const state = colonyMemory();
@@ -54,12 +56,19 @@ export function loop() {
     );
     const channel = typeof InterShardMemory === 'undefined' ? null : new ShardChannel(InterShardMemory);
     const account = new AccountResources(state, cpu, channel, contexts);
-    global.Colony.account = () => account.view();
     global.Colony.configureAccount = (patch) => account.configure(patch);
     global.Colony.resolveAccount = (id) => account.resolve(id);
     const claims = cpu.measure('claims', () => new ClaimLedger(state, new Set(names), channel));
     const expeditions = cpu.measure('expeditions', () => new Expeditions(state, contexts, claims, cpu));
     const production = new Production(state, contexts);
+    const pricing = new MarketPricing(state, production, contexts, account);
+    global.Colony.pricing = (resource, options) => pricing.evaluate(resource, options);
+    global.Colony.priceRule = (scope, patch) => pricing.configure(scope, patch);
+    global.Colony.account = () => {
+        const view = account.view();
+        view.pricing = Object.fromEntries(accountItems.map((r) => [r, pricing.evaluate(r, {}, view)]));
+        return view;
+    };
     for (const ctx of contexts) {
         cpu.measure('defense', () => ctx.defend(), ctx.room.name);
         cpu.measure('population', () => ctx.planPopulation(), ctx.room.name);

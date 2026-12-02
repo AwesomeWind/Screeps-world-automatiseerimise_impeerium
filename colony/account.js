@@ -5,11 +5,16 @@ import {
     defaultAccountPolicy,
     updateAccountPolicy
 } from './account-policy.js';
-import { readAccountQuotes, tradeDecision, executableTrade, qualifyingPixelBid } from './account-market.js';
+import {
+    readAccountQuotes,
+    tradeDecision,
+    executableTrade,
+    qualifyingPixelBid,
+    ACCOUNT_QUOTE_INTERVAL
+} from './account-market.js';
 import { accountFrame, publishAccountFrame } from './shard-channel.js';
 
-const QUOTE_INTERVAL = 50,
-    REPORT_INTERVAL = 20,
+const REPORT_INTERVAL = 20,
     FRESH_MS = 180000,
     GRANT_MS = 90000,
     REVIEW_MS = 600000;
@@ -338,7 +343,7 @@ export class AccountResources {
                 }
             const floor = this.contexts.reduce((n, c) => Math.max(n, c.policy.cpuFloor), 0);
             if (Game.time >= (s.nextQuote || 0) && this.cpu.optional({ cpuFloor: floor })) {
-                s.nextQuote = Game.time + QUOTE_INTERVAL;
+                s.nextQuote = Game.time + ACCOUNT_QUOTE_INTERVAL;
                 try {
                     s.quotes = readAccountQuotes(policy);
                     s.quotedAt = Game.time;
@@ -364,7 +369,7 @@ export class AccountResources {
             if (!s.pending && Game.time >= (s.nextDecision || 0)) {
                 const enabled = Object.values(policy.permissions).some(Boolean);
                 const items = inventory();
-                const freshQuote = s.quotedAt != null && Game.time - s.quotedAt < QUOTE_INTERVAL;
+                const freshQuote = s.quotedAt != null && Game.time - s.quotedAt < ACCOUNT_QUOTE_INTERVAL;
                 const bid = freshQuote ? s.quotes.pixel?.bid : null;
                 let pixelReason = 'ready';
                 if (!policy.permissions.producePixel) pixelReason = 'permission_off';
