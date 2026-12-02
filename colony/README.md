@@ -78,6 +78,8 @@ Colony.account()
 
 只在管理分片使用 configureAccount。配置按字段合并并整体校验。stock 是库存目标，lot 是单次上限；高于目标可卖出多余部分，低于目标可买到目标为止。买入和卖出还分别要求 buy、sell 权限及对应道具的正数限价。按实际可成交量和余额复核后，每次只执行一档订单。保留库存本身也会随使用道具而改变。
 
+报价与 assessment 的更新时刻独立。无动作时评估通常每 10 tick（观察模式）或 5 tick（已有授权）进行，因而刚刷新报价时仍可能看到上一轮的评估原因。成交前以实时订单再次核对。
+
 Pixel 生产另行设置 pixel.shard（空字符串允许选择回桶最快的合格分片）、maxStock、minBid、cost 和 maxRecoveryTicks。默认库存上限 1，最低买价要求 0，普通生产成本 10000，恢复至低桶阈值的容许时长 200 tick。只有已取得 Deluxe 权益时才应把成本配置为 9000。回桶预测依据本地近期 CPU 余量；缺样、CPU 承压、桶不足、房间恢复、防御或殖民等情况会影响放行。生产与出售分别授权。
 
 CPU Unlock 和 Access Key 分别设置 cpuUnlock.shard、accessKey.shard 及 renewBeforeHours。默认目标为空。CPU Unlock 还要验证目标有实际 CPU 需求，shard3 单分片不会批准激活。Access Key 仅用于指定受限分片的访问，赛季报名不属于脚本执行动作。
