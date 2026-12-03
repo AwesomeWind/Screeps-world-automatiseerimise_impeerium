@@ -119,6 +119,7 @@ export class EnergyFlow {
         if (!room.getEventLog) return;
         const w = this.state.window;
         for (const e of room.getEventLog()) {
+            if (this.ctx.roads && e.event !== EVENT_TRANSFER) this.ctx.roads.settle(e);
             if (e.event !== EVENT_TRANSFER || e.data.resourceType !== RESOURCE_ENERGY) continue;
             const { targetId, amount: quantity } = e.data;
             const fromStock = stock.some((s) => s.id === e.objectId);
@@ -132,6 +133,7 @@ export class EnergyFlow {
             const stats = this.state.sources[trip.source];
             if (!stats) continue;
             const n = Math.min(quantity, trip.remaining);
+            if (this.ctx.roads) this.ctx.roads.state.window.delivered += n;
             w.delivered[trip.source] = (w.delivered[trip.source] || 0) + n;
             if (trip.workerDelivery) {
                 w.toWorkers = (w.toWorkers || 0) + n;

@@ -1,6 +1,7 @@
 import { Freight, act, amount, free, nearest, approachable } from './logistics.js';
 import { Population, canServe } from './population.js';
 import { EnergyFlow } from './energy-flow.js';
+import { WorkerRoads } from './worker-roads.js';
 
 export class RoomEconomy {
     constructor(room, members, policy, memory, controllerAccess) {
@@ -23,7 +24,10 @@ export class RoomEconomy {
         this.freight = new Freight(room, members);
         this.population = new Population(this);
         this.summary = { tick: Game.time, energy: this.energy, controllerAccess };
+        if (this.spawns.length && !room.storage && room.controller.level >= 2 && room.controller.level <= 3)
+            this.roads = new WorkerRoads(this);
         this.flow = new EnergyFlow(this);
+        this.roads?.closeWindow();
         if (!controllerAccess) this.summary.controllerBlock = 'controller_access_required';
         this.assess();
         if (!this.spawns.length) {
@@ -232,7 +236,8 @@ export class RoomEconomy {
             mem.working = true;
         if (!mem.working) return this.gather(creep);
         const ctrl = this.room.controller;
-        if (this.controllerAccess && ctrl.ticksToDowngrade < 3000)
+        const maintaining = this.roads?.keepController(creep);
+        if (this.controllerAccess && (ctrl.ticksToDowngrade < 3000 || maintaining))
             return act(creep, 'upgradeController', ctrl);
         const target = this.fillTarget(creep);
         if (
@@ -243,7 +248,10 @@ export class RoomEconomy {
         ) {
             if (this.freight.deliver(creep, target, RESOURCE_ENERGY)) return;
         }
-        const urgentRepair = this.urgentRepair(creep);
+        const urgentRepair =
+            this.roads?.enabled && mem.role === 'worker'
+                ? this.roads.urgentRepair(creep)
+                : this.urgentRepair(creep);
         if (urgentRepair) return act(creep, 'repair', urgentRepair);
         const spawnSite = nearest(
             creep,
@@ -252,7 +260,14 @@ export class RoomEconomy {
         if (spawnSite) return act(creep, 'build', spawnSite);
         if (this.controllerAccess && ctrl.level === 1 && this.spawns.length)
             return act(creep, 'upgradeController', ctrl);
-        const site = nearest(creep, this.sites);
+        const road = this.roads?.assignedSite(creep);
+        if (road) return act(creep, 'build', road);
+        const site = nearest(
+            creep,
+            this.roads?.enabled && this.residents('worker').length >= 2
+                ? this.sites.filter((s) => s.structureType !== STRUCTURE_ROAD)
+                : this.sites
+        );
         if (site) return act(creep, 'build', site);
         const broken = nearest(creep, this.repairTargets());
         if (broken) return act(creep, 'repair', broken);
@@ -426,6 +441,11 @@ export class RoomEconomy {
             return creep.moveTo(new RoomPosition(25, 25, this.room.name), { reusePath: 15, range: 15 });
         switch (creep.memory.colony.role) {
             case 'worker':
+                if (this.roads) {
+                    this.worker(creep);
+                    return this.roads.observe(creep);
+                }
+                return this.worker(creep);
             case 'pioneer':
                 return this.worker(creep);
             case 'miner':

@@ -44,6 +44,9 @@ Colony.boost('worker-name', 'LH') // 给有相应身体部件的 creep 登记 bo
 
 ## 游戏行为
 
+- 已有 Spawn、没有 Storage 的 RCL 2–3 房间先记录 300 tick 的工人出行。随后用工人身体、载荷、路面和实际通行记录选择控制器与普通工地的共用道路，每段最多三格，同时只安排一名可用工人铺路。非道路施工和升级的实际进度为铺路累积额度。保级和抢修优先，同一处紧急抢修尽量由一名附近工人完成。
+- `Colony.status(room).workerRoads` 包含当前及上个 300 tick 窗口的道路、普通施工、升级、矿点运输交付与实际往返样本。往返从开始补能到重新在同一目标成功工作，包含等待，只统计位置有改变的行程。`byTarget` 可用于比较同一目标。路段坐标按 `x * 50 + y` 编码。
+
 - 本地能量矿按矿旁容器和掉落量判断积压。持续积压且房内有收货需求时，母房按运输往返耗时和实收货量安排额外 hauler；没有 Storage 的房间可向工地附近的工人或周转容器送货。矿工在相邻容器有空间时同 tick 卸货、采能。刷新前仍有明显余量，且近期已确认运输交付、矿旁库存已降下时，才提高采集岗位投入。
 - `Colony.status(room).energyFlow` 中的 `fields` 按矿点列出待运能量、积压状态、刷新前最后两 tick 内的最近读数和最近一次完成的运输。`window` 和 `lastWindow` 分别是当前及上一个连续 300 tick 窗口。`delivered` 按矿点累计已结算的本地运输，`fullTicks` 记录矿旁出现满容器的 tick 数。`stockIn`、`stockOut` 来自涉及 Storage 或 Terminal 的能量转移事件；`netStock` 用两端库存之差计算，也包含市场等其他库存变化。无 Storage、Terminal 的房间要结合实际施工和孵化进度评估。
 
@@ -122,6 +125,8 @@ node --no-node-snapshot colony/test/private-server.cjs industry
 node --no-node-snapshot colony/test/private-server.cjs remote
 node --no-node-snapshot colony/test/private-server.cjs campaign
 node --no-node-snapshot colony/test/private-server.cjs outpost
+node --no-node-snapshot colony/test/private-server.cjs tick-speed
+node colony/test/compare-worker-roads.cjs /path/to/previous/main.js
 node --no-node-snapshot colony/test/private-server.cjs energy-home
 node --no-node-snapshot colony/test/private-server.cjs energy-young
 node --no-node-snapshot colony/test/private-server.cjs energy-handoff
@@ -135,6 +140,8 @@ node --no-node-snapshot colony/test/private-server.cjs work
 node --no-node-snapshot colony/test/private-server.cjs market-depth
 node --no-node-snapshot colony/test/private-server.cjs market-reserve
 ```
+
+隔离私服及其子进程默认对本地存储 RPC 使用 TCP_NODELAY，仍逐 tick 等待用户代码、房间和数据库结算。设置 `COLONY_TEST_RPC=default` 可复测原始传输设置。`tick-speed` 统计 150 个完整 tick 的墙钟耗时，`compare-worker-roads` 并行运行两个独立世界，比较普通施工、升级、运输交付和相同路径的实际行走。
 
 每次运行使用临时世界、独立端口和合成玩家。引擎和 common 固定为该私服发行版配套版本。四个场景分别核对开荒与补员、工业与订单结算、外矿运输与撤回、预定与殖民后切换进攻。最后一个场景在确认拓荒工人实际施工后，缩短首座 Spawn 的剩余工期，并使用低耐久的测试敌方 Spawn。
 

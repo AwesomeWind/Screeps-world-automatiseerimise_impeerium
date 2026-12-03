@@ -4,6 +4,12 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
+if (process.env.COLONY_TEST_RPC !== 'default') {
+    const preload = require.resolve('./private-rpc.cjs');
+    require(preload);
+    // The mockup starts storage, runner and processor with fork(), which inherits execArgv.
+    process.execArgv.push('--require', preload);
+}
 const { ScreepsServer, TerrainMatrix } = require('screeps-server-mockup');
 
 async function run() {
@@ -14,7 +20,8 @@ async function run() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colony-world-'));
     const server = new ScreepsServer({ path: dir, logdir: dir, port });
     const energyTrial = ['energy-home','energy-young'].includes(process.argv[2]);
-    const bundlePath = (process.argv[2] === 'pioneer-build' || energyTrial) && process.argv[3];
+    const roadTrial = process.argv[2] === 'worker-roads';
+    const bundlePath = (process.argv[2] === 'pioneer-build' || energyTrial || roadTrial) && process.argv[3];
     const bundle = fs.readFileSync(bundlePath || path.join(__dirname, '../../build/colony/main.js'), 'utf8');
     const name = 'W1N1';
     console.log('Isolated world:', dir);
@@ -34,6 +41,10 @@ async function run() {
             terrain.set(49, i, 'wall');
         }
         const cpuTrial = ['cpu-local', 'cpu-remote'].includes(process.argv[2]);
+        if (roadTrial) {
+            // A short pass on the approach that serves both controller and construction traffic.
+            for (let y=1;y<49;y++) if (y!==24 && y!==25) terrain.set(20,y,'wall');
+        }
         if (cpuTrial || ['remote', 'campaign', 'outpost', 'pioneer-build'].includes(process.argv[2]))
             terrain.set(25, 0, 'plain');
         if (process.argv[2] === 'campaign') terrain.set(25, 49, 'plain');
@@ -52,7 +63,10 @@ async function run() {
             ...(cpuTrial ? { cpu: 20 } : {}),
             // Local driver names its shard after the host. Model the designated account authority
             // for this fixture; the bot module and market settlement engine run unchanged.
-            modules: ['account', 'account-raw'].includes(process.argv[2])
+            modules: roadTrial ? {
+                main: 'const bot=require("colony");exports.loop=()=>Memory.roadProbe ? ('+
+                    require('./private-worker-roads.cjs').probe.toString()+')() : bot.loop();',colony:bundle
+            } : ['account', 'account-raw'].includes(process.argv[2])
                 ? {
                       main: 'const bot=require("colony");exports.loop=()=>{Game.shard.name="shard3";bot.loop();};',
                       colony: bundle
@@ -61,6 +75,17 @@ async function run() {
         });
         if (cpuTrial)
             return await require('./private-cpu.cjs')(server, bot, name, process.argv[2] === 'cpu-remote');
+        if (process.argv[2] === 'tick-speed') {
+            await server.start();
+            const at = performance.now();
+            for(let n=0;n<150;n++) await server.tick();
+            const elapsed = performance.now()-at;
+            const memory = JSON.parse(await bot.memory);
+            assert.equal(memory.colony.rooms[name].summary.tick,150);
+            console.log(JSON.stringify({ticks:150,seconds:elapsed/1000,ticksPerSecond:150000/elapsed}));
+            return;
+        }
+        if (roadTrial) return await require('./private-worker-roads.cjs')(server,bot,name);
         if (energyTrial)
             return await require('./private-energy.cjs')(server, bot, name, process.argv[2] === 'energy-home');
         if (process.argv[2] === 'energy-handoff')

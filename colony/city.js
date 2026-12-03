@@ -229,10 +229,57 @@ export function planCity(ctx) {
         }
     }
     report.trafficRoads = extra.length;
-    const cells = [...extra, ...memory.layout.cells].sort(
+    let cells = [...extra, ...memory.layout.cells].sort(
         (a, b) => priority.indexOf(a.type) - priority.indexOf(b.type)
     );
+    const active = ctx.roads?.enabled && policy.buildSites > 0;
+    const spareWorker =
+        active &&
+        ctx.summary.health === 'stable' &&
+        ctx.residents('worker').filter((c) => c.room.name === room.name).length >= 2;
+    let workerRoadPlaced = false;
+    if (active) {
+        const reserved = new Set(
+            memory.layout.cells
+                .filter((c) => !['road', 'container', 'rampart'].includes(c.type))
+                .map((c) => tile(c.x, c.y))
+        );
+        const paved = new Set(
+            ctx.structures.filter((s) => s.structureType === 'road').map((s) => tile(s.pos.x, s.pos.y))
+        );
+        const natural = [room.controller, ...ctx.sources, ...ctx.minerals];
+        const canPlace = (p) =>
+            p.x > 1 &&
+            p.y > 1 &&
+            p.x < 48 &&
+            p.y < 48 &&
+            !(room.getTerrain().get(p.x, p.y) & TERRAIN_MASK_WALL) &&
+            !natural.some((o) => distance(o.pos, p) === 0) &&
+            !reserved.has(tile(p.x, p.y)) &&
+            fits('road', occupied.get(tile(p.x, p.y)));
+        const segment = ctx.roads.pickSegment(canPlace, paved);
+        const critical = cells.filter((c) => c.type === 'spawn' || c.type === 'tower');
+        cells = [
+            ...critical,
+            ...segment,
+            ...cells.filter((c) => !['road', 'spawn', 'tower'].includes(c.type))
+        ];
+        workerRoadPlaced = ctx.sites.some(
+            (s) => s.structureType === 'road' && segment.some((c) => c.x === s.pos.x && c.y === s.pos.y)
+        );
+    }
     for (const c of cells) {
+        if (
+            active &&
+            c.type === 'road' &&
+            (!spareWorker ||
+                workerRoadPlaced ||
+                (ctx.roads.state.allowance || 0) <
+                    (room.getTerrain().get(c.x, c.y) & TERRAIN_MASK_SWAMP ? 1500 : 300) ||
+                ctx.room.controller.ticksToDowngrade < 3000 ||
+                ctx.hostiles.length)
+        )
+            continue;
         const allowed = CONTROLLER_STRUCTURES[c.type]?.[room.controller.level] || 0;
         if ((counts[c.type] || 0) >= allowed) continue;
         const key = tile(c.x, c.y);
@@ -245,6 +292,7 @@ export function planCity(ctx) {
         if (report.placed + ctx.sites.length >= limit || siteTiles.has(key)) continue;
         const code = room.createConstructionSite(c.x, c.y, c.type);
         if (code === OK) {
+            if (active && c.type === 'road') workerRoadPlaced = true;
             siteTiles.add(key);
             counts[c.type] = (counts[c.type] || 0) + 1;
             report.placed++;
