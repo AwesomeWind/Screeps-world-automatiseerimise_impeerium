@@ -1,3 +1,4 @@
+import { labPads, auditBlueprint } from './blueprint.js';
 const tile = (x, y) => x * 50 + y;
 const distance = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
 
@@ -40,6 +41,7 @@ function repairPads(ctx, cells, occupied) {
     const terrain = ctx.room.getTerrain();
     const natural = [ctx.room.controller, ...ctx.sources, ...ctx.minerals];
     const reserved = new Set(cells.map((c) => tile(c.x, c.y)));
+    for (const k of ctx.memory.layout.labAccess || []) reserved.add(k);
     const pads = [];
     for (let x = 3; x < 47; x++)
         for (let y = 3; y < 47; y++) {
@@ -123,31 +125,9 @@ function design(ctx, occupied) {
         });
         for (const step of path) place('road', step.x, step.y);
     }
-    // Two input labs in the middle can reach every output of this 4 x 3 cluster.
-    const labOffsets = [
-        [1, 1],
-        [2, 1],
-        [0, 0],
-        [1, 0],
-        [2, 0],
-        [3, 0],
-        [0, 2],
-        [1, 2],
-        [2, 2],
-        [3, 2]
-    ];
-    for (const p of candidates) {
-        const slots = labOffsets.map(([dx, dy]) => ({ x: p.x + dx, y: p.y + dy }));
-        if (
-            !slots.every(
-                (q) =>
-                    legal(q.x, q.y) && !used.has(tile(q.x, q.y)) && fits('lab', occupied.get(tile(q.x, q.y)))
-            )
-        )
-            continue;
-        for (const q of slots) place('lab', q.x, q.y);
-        break;
-    }
+    const labs = labPads(ctx, cells, center, candidates, occupied);
+    for (const p of labs.slots) place('lab', p.x, p.y);
+    for (const k of labs.lanes) if (!used.has(k)) used.set(k, 'access');
     // Alternate building pads and diagonal travel lanes; keep an open approach to work positions.
     const pads = candidates.filter((p) => buildPad(p, center, natural));
     for (const [type, count] of [
@@ -165,7 +145,7 @@ function design(ctx, occupied) {
     }
     for (const c of cells.filter((c) => ['storage', 'spawn', 'tower', 'terminal'].includes(c.type)))
         cells.push({ ...c, type: 'rampart' });
-    return { cells };
+    return { cells, labAccess: labs.lanes };
 }
 
 function recordTraffic(ctx) {
@@ -193,9 +173,40 @@ export function planCity(ctx) {
         return;
     }
     const occupied = indexOccupants(ctx);
-    if (!memory.layout) memory.layout = design(ctx, occupied);
+    const fresh = !memory.layout;
+    if (fresh) memory.layout = design(ctx, occupied);
     else repairPads(ctx, memory.layout.cells, occupied);
     const report = { tick: Game.time, placed: 0, conflicts: [], trafficRoads: 0 };
+    const layout = memory.layout;
+    const origin = ctx.spawns[0]?.pos || layout.cells.find((c) => c.type === 'spawn');
+    const fixed = [...ctx.structures, ...ctx.sites]
+        .map((o) => o.structureType + tile(o.pos.x, o.pos.y) + (o.my ? 'm' : '') + (o.isPublic ? 'p' : ''))
+        .sort()
+        .join(',');
+    const signature = () =>
+        layout.cells.map((c) => c.type + tile(c.x, c.y)).join(',') +
+        '|' +
+        fixed +
+        '|' +
+        (origin ? tile(origin.x, origin.y) : '-');
+    const topology = signature();
+    if (!layout.audit || layout.topology !== topology) {
+        const planned = layout.cells.filter((c) => c.type === 'lab');
+        // Older generated layouts had either ten labs or none. Preserve custom partial plans.
+        if (!fresh && origin && (planned.length === 0 || (layout.labAccess && planned.length < 10))) {
+            const candidates = [];
+            for (let x = 3; x < 47; x++) for (let y = 3; y < 47; y++) candidates.push({ x, y });
+            candidates.sort(byDistance(origin));
+            const added = labPads(ctx, layout.cells, origin, candidates, occupied);
+            for (const p of added.slots)
+                if (!planned.some((c) => distance(c, p) === 0))
+                    layout.cells.push({ type: 'lab', x: p.x, y: p.y });
+            if (added.lanes.length) layout.labAccess = added.lanes;
+        }
+        layout.audit = auditBlueprint(ctx, layout.cells, origin);
+        layout.topology = signature();
+    }
+    report.blueprint = layout.audit;
     const roadPads = new Set(memory.layout.cells.map((c) => tile(c.x, c.y)));
     const extra = [];
     for (const [key, entry] of Object.entries(traffic)) {

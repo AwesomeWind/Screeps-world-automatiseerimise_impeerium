@@ -45,6 +45,9 @@ Colony.boost('worker-name', 'LH') // 给有相应身体部件的 creep 登记 bo
 
 ## 游戏行为
 
+- Lab 蓝图优先尝试两种朝向的 10 座阵形；狭窄地形可以使用三座直线或 L 形组合。选址会保留已有 Lab 和工地，并为新布局预留通向 Lab 相邻交接位的步行空间。
+- `Colony.status(room).planning.blueprint` 记录蓝图验收时间、主 Spawn 起点、已支持建筑类型的远期数量缺口、可参与反应的最大输出 Lab 数，以及控制器、矿旁容器、Storage、Terminal 和 Lab 的服务距离。`steps` 从可通行的相邻出生格开始，按完整蓝图建成后的八方向可行走步数计算，`null` 表示不可达。无矿旁容器时会明确标记 `missing`。这些步数不含疲劳和拥堵。已保存蓝图会在规划轮次接受相同检查，布局和占位不变时复用结果。
+
 - 城市规划器提供蓝图和候选路段。建造模块统一选择开工项目及 worker 的施工目标。和平发展阶段优先首座 Spawn、尚无容器的能源矿点、Extension、已选共用路段，再安排首座 Tower 和后续设施。控制器保级、紧急补能和抢修仍可打断施工。
 - RCL 1–3 的和平房间在 Spawn 至控制器工作范围（3 格）的道路连通后才开放常规防御工程。蓝图中保护核心建筑的 Rampart 必须等该建筑实际存在。此前已建在未来建筑位置上的 Rampart 暂缓常规加固，保留临近衰减的抢修。用 `Colony.status(room).planning.construction` 查看防御状态、道路连通、已有空地保护罩数量和本轮开工；`constructionWorkers` 记录当 tick 已分配的工地目标。
 

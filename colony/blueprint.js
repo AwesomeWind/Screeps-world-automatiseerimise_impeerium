@@ -1,0 +1,223 @@
+const index = (x, y) => y * 50 + x;
+const tile = (x, y) => x * 50 + y; // Occupancy keys used by the city planner.
+const limits = { spawn: 3, extension: 60, tower: 6, storage: 1, terminal: 1, factory: 1, lab: 10 };
+const full = [
+    [1, 1],
+    [2, 1],
+    [0, 0],
+    [1, 0],
+    [2, 0],
+    [3, 0],
+    [0, 2],
+    [1, 2],
+    [2, 2],
+    [3, 2]
+];
+const square = [
+    [0, 0],
+    [0, 1],
+    [1, 0],
+    [1, 1]
+];
+const shapes = [
+    full,
+    full.map(([x, y]) => [2 - y, x]),
+    [
+        [0, 0],
+        [1, 0],
+        [2, 0]
+    ],
+    [
+        [0, 0],
+        [0, 1],
+        [0, 2]
+    ],
+    ...square.map((corner) => square.filter((cell) => cell !== corner))
+];
+const near = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
+const passable = (t) => ['road', 'container', 'rampart', 'extractor'].includes(t);
+
+// Distances start at the walkable exits of the primary (built or planned) spawn.
+// Treat every planned blocking building as completed; temporary creep traffic is excluded.
+function obstacles(ctx, cells) {
+    const terrain = ctx.room.getTerrain(),
+        raw = terrain.getRawBuffer?.();
+    const dist = new Int16Array(2500).fill(-1);
+    for (let y = 0; y < 50; y++)
+        for (let x = 0; x < 50; x++) {
+            const t = raw ? raw[index(x, y)] : terrain.get(x, y);
+            if (x === 0 || x === 49 || y === 0 || y === 49 || t & TERRAIN_MASK_WALL) dist[index(x, y)] = -2;
+        }
+    for (const c of cells) if (!passable(c.type)) dist[index(c.x, c.y)] = -2;
+    for (const o of [...ctx.structures, ...ctx.sites]) {
+        if (!passable(o.structureType) || (o.structureType === 'rampart' && !o.my && !o.isPublic))
+            dist[index(o.pos.x, o.pos.y)] = -2;
+    }
+    for (const o of [ctx.room.controller, ...ctx.sources, ...ctx.minerals])
+        dist[index(o.pos.x, o.pos.y)] = -2;
+    return dist;
+}
+function access(grid, origin, extra = []) {
+    const dist = grid.slice();
+    for (const p of extra) dist[index(p.x, p.y)] = -2;
+    const queue = new Int16Array(2500);
+    let head = 0,
+        tail = 0;
+    const expand = (x, y, steps) => {
+        for (let j = Math.max(0, y - 1); j <= Math.min(49, y + 1); j++)
+            for (let i = Math.max(0, x - 1); i <= Math.min(49, x + 1); i++) {
+                const k = index(i, j);
+                if (dist[k] === -1) {
+                    queue[tail++] = k;
+                    dist[k] = steps;
+                }
+            }
+    };
+    if (origin) expand(origin.x, origin.y, 0);
+    while (head < tail) {
+        const k = queue[head++];
+        expand(k % 50, Math.floor(k / 50), dist[k] + 1);
+    }
+    return dist;
+}
+function stepsTo(dist, p, range) {
+    let steps = Infinity;
+    for (let y = Math.max(0, p.y - range); y <= Math.min(49, p.y + range); y++)
+        for (let x = Math.max(0, p.x - range); x <= Math.min(49, p.x + range); x++) {
+            const d = dist[index(x, y)];
+            if (d >= 0) steps = Math.min(steps, d);
+        }
+    return Number.isFinite(steps) ? steps : null;
+}
+function locations(ctx, cells, type) {
+    const coords = new Map();
+    for (const c of cells) if (c.type === type) coords.set(index(c.x, c.y), c);
+    for (const o of [...ctx.structures, ...ctx.sites])
+        if (o.structureType === type && (o.my || type === 'container'))
+            coords.set(index(o.pos.x, o.pos.y), o.pos);
+    return [...coords.values()];
+}
+
+function serviceLanes(dist, slots) {
+    const reserved = new Set();
+    for (const s of slots) {
+        let p = s,
+            steps = stepsTo(dist, s, 1);
+        if (steps === null) return null;
+        while (steps >= 0) {
+            let next;
+            for (let y = p.y - 1; y <= p.y + 1 && !next; y++)
+                for (let x = p.x - 1; x <= p.x + 1; x++)
+                    if (x >= 0 && x < 50 && y >= 0 && y < 50 && dist[index(x, y)] === steps) {
+                        next = { x, y };
+                        break;
+                    }
+            reserved.add(tile(next.x, next.y));
+            p = next;
+            steps--;
+        }
+    }
+    return [...reserved];
+}
+export function labPads(ctx, cells, center, candidates, occupied) {
+    const fixed = locations(ctx, cells, 'lab');
+    const terrain = ctx.room.getTerrain(),
+        reserved = new Set(
+            cells.filter((c) => c.type !== 'lab' && c.type !== 'rampart').map((c) => tile(c.x, c.y))
+        );
+    const natural = new Set(
+        [ctx.room.controller, ...ctx.sources, ...ctx.minerals].map((o) => tile(o.pos.x, o.pos.y))
+    );
+    const grid = obstacles(ctx, cells),
+        dist = access(grid, center);
+    if (fixed.length >= 10) return { slots: fixed, lanes: serviceLanes(dist, fixed) || [] };
+    const allowed = (x, y) => {
+        const k = tile(x, y);
+        return (
+            x >= 2 &&
+            y >= 2 &&
+            x <= 47 &&
+            y <= 47 &&
+            !reserved.has(k) &&
+            !natural.has(k) &&
+            !(terrain.get(x, y) & TERRAIN_MASK_WALL) &&
+            (occupied.get(k) || []).every((t) => t === 'lab' || t === 'rampart')
+        );
+    };
+    for (const offsets of shapes) {
+        if (offsets.length <= fixed.length) continue;
+        const origins = fixed.length
+            ? offsets.map(([dx, dy]) => ({ x: fixed[0].x - dx, y: fixed[0].y - dy }))
+            : candidates;
+        for (const p of origins) {
+            if (!offsets.every(([dx, dy]) => allowed(p.x + dx, p.y + dy))) continue;
+            const slots = offsets.map(([dx, dy]) => ({ x: p.x + dx, y: p.y + dy }));
+            if (!fixed.every((f) => slots.some((s) => s.x === f.x && s.y === f.y))) continue;
+            const keys = new Set(slots.map((s) => index(s.x, s.y)));
+            if (
+                slots.every((s) => {
+                    for (let y = s.y - 1; y <= s.y + 1; y++)
+                        for (let x = s.x - 1; x <= s.x + 1; x++) {
+                            const k = index(x, y);
+                            if (!keys.has(k) && dist[k] >= 0) return true;
+                        }
+                    return false;
+                })
+            ) {
+                const lanes = serviceLanes(access(grid, center, slots), slots);
+                if (lanes) return { slots, lanes };
+            }
+        }
+    }
+    return { slots: fixed, lanes: serviceLanes(dist, fixed) || [] };
+}
+
+export function auditBlueprint(ctx, cells, origin) {
+    const dist = access(obstacles(ctx, cells), origin);
+    const missing = {},
+        services = [];
+    for (const [type, required] of Object.entries(limits)) {
+        const positions = locations(ctx, cells, type);
+        if (positions.length < required) missing[type] = required - positions.length;
+        if (['storage', 'terminal', 'lab'].includes(type))
+            for (const p of positions) services.push({ type, x: p.x, y: p.y, steps: stepsTo(dist, p, 1) });
+    }
+    const ctrl = ctx.room.controller.pos;
+    services.push({ type: 'controller', x: ctrl.x, y: ctrl.y, steps: stepsTo(dist, ctrl, 3) });
+    const bins = locations(ctx, cells, 'container');
+    for (const s of [...ctx.sources, ...ctx.minerals]) {
+        const nearby = bins.filter((p) => near(s.pos, p) <= 1);
+        if (!nearby.length) {
+            missing.container = (missing.container || 0) + 1;
+            services.push({
+                type: 'container',
+                source: s.id,
+                x: s.pos.x,
+                y: s.pos.y,
+                missing: true,
+                steps: null
+            });
+        }
+        for (const p of nearby)
+            services.push({ type: 'container', x: p.x, y: p.y, source: s.id, steps: stepsTo(dist, p, 1) });
+    }
+    const extractors = locations(ctx, cells, 'extractor');
+    for (const m of ctx.minerals)
+        if (!extractors.some((p) => near(m.pos, p) === 0)) missing.extractor = (missing.extractor || 0) + 1;
+    const labs = services.filter((s) => s.type === 'lab' && s.steps !== null);
+    let reactionOutputs = 0;
+    for (let i = 0; i < labs.length; i++)
+        for (let j = i + 1; j < labs.length; j++) {
+            const count = labs.filter(
+                (p) => p !== labs[i] && p !== labs[j] && near(p, labs[i]) <= 2 && near(p, labs[j]) <= 2
+            ).length;
+            reactionOutputs = Math.max(reactionOutputs, count);
+        }
+    return {
+        tick: Game.time,
+        origin: origin ? { x: origin.x, y: origin.y } : null,
+        missing,
+        services,
+        reactionOutputs
+    };
+}
