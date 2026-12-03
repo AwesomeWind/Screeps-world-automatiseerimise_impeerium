@@ -110,10 +110,34 @@ field.store.energy = 1800;
 Game.time++;
 economy = ctx();
 economy.planPopulation();
-assert.ok(!economy.population.queue.some(q => q.reason === 'unused_source_energy'));
+assert.ok(!economy.population.queue.some((q) => q.reason === 'unused_source_energy'));
+// A loaded carrier and an empty worker meet well outside the construction radius.
+const stagingRoom = room('W2N1', 2);
+const stagingSpawn = structure(stagingRoom, 'spawn', { energy: 300 });
+const moving = creep(stagingRoom, 'commuter', [WORK, CARRY, MOVE], {
+    colony: { role: 'worker', home: stagingRoom.name }
+});
+const loaded = creep(stagingRoom, 'supply', [CARRY, MOVE], {
+    colony: {
+        role: 'hauler',
+        home: stagingRoom.name,
+        fieldTrip: { source: 'field', start: Game.time, remaining: 50 }
+    }
+});
+moving.pos = new Position(36, 17, stagingRoom.name);
+loaded.pos = new Position(35, 17, stagingRoom.name);
+loaded.store.energy = 50;
+const staged = new RoomEconomy(stagingRoom, [moving, loaded], economy.policy, {}, true);
+staged.hauler(loaded);
+assert.equal(loaded.intent?.args[0]?.id, moving.id, 'transfer to the worker met en route');
+assert.equal(loaded.memory.colony.fieldTrip.workerDelivery, 'enRoute');
+moving.store.energy = 50;
+delete loaded.intent;
+staged.hauler(loaded);
+assert.equal(loaded.move?.target, stagingSpawn, 'wait with loaded energy near the work area');
 field.store.energy = 0;
 Game.time += 101;
-r.getTerrain = () => ({get:(x,y) => (x === 19 && y === 20 ? 0 : TERRAIN_MASK_WALL)});
+r.getTerrain = () => ({ get: (x, y) => (x === 19 && y === 20 ? 0 : TERRAIN_MASK_WALL) });
 economy = ctx();
 economy.planPopulation();
-assert.ok(!economy.population.queue.some(q => q.reason === 'unused_source_energy'));
+assert.ok(!economy.population.queue.some((q) => q.reason === 'unused_source_energy'));

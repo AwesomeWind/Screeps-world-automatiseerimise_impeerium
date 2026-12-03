@@ -124,6 +124,7 @@ node --no-node-snapshot colony/test/private-server.cjs campaign
 node --no-node-snapshot colony/test/private-server.cjs outpost
 node --no-node-snapshot colony/test/private-server.cjs energy-home
 node --no-node-snapshot colony/test/private-server.cjs energy-young
+node --no-node-snapshot colony/test/private-server.cjs energy-handoff
 node --no-node-snapshot colony/test/private-server.cjs pioneer-build
 node --no-node-snapshot colony/test/private-server.cjs cpu-local
 node --no-node-snapshot colony/test/private-server.cjs cpu-remote

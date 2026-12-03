@@ -317,8 +317,7 @@ export class RoomEconomy {
                 this.stock.find((s) => this.freight.space(s, res) > 0 && approachable(creep, s)) ||
                 this.flow.workSink(creep);
             if (this.flow.deliver(creep, sink)) return;
-            // Wait for demand instead of putting cargo back into the source container.
-            if (!this.stock.length) return;
+            if (!this.stock.length) return this.flow.stageCargo(creep);
         }
         if (this.freight.industrialJob(creep)) return;
         if (res) {
@@ -334,7 +333,10 @@ export class RoomEconomy {
         } else {
             if (
                 (this.stock.some((s) => this.freight.space(s, RESOURCE_ENERGY) > 0) ||
-                    this.flow.workSink(creep)) &&
+                    this.flow.workSink(creep) ||
+                    (!this.stock.length &&
+                        this.residents('worker').length &&
+                        this.flow.fields.some((f) => f.stats.pressure))) &&
                 this.flow.collect(creep)
             )
                 return;

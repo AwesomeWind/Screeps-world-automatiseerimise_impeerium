@@ -133,6 +133,10 @@ export class EnergyFlow {
             if (!stats) continue;
             const n = Math.min(quantity, trip.remaining);
             w.delivered[trip.source] = (w.delivered[trip.source] || 0) + n;
+            if (trip.workerDelivery) {
+                w.toWorkers = (w.toWorkers || 0) + n;
+                if (trip.workerDelivery === 'enRoute') w.toWorkersEnRoute = (w.toWorkersEnRoute || 0) + n;
+            }
             trip.remaining -= n;
             trip.delivered = (trip.delivered || 0) + n;
             if (!trip.remaining || !amount(carrier)) {
@@ -148,8 +152,8 @@ export class EnergyFlow {
             .residents('worker')
             .filter(
                 (c) =>
-                    !this.nearField(c, 3) &&
-                    sites.some((s) => c.pos.getRangeTo(s) <= 3) &&
+                    ((amount(creep) > 0 && creep.pos.getRangeTo(c) <= 3) ||
+                        (!this.nearField(c, 3) && sites.some((s) => c.pos.getRangeTo(s) <= 3))) &&
                     ctx.freight.space(c, RESOURCE_ENERGY) >= 25
             );
         return (
@@ -163,6 +167,23 @@ export class EnergyFlow {
                 )
             )
         );
+    }
+    stageCargo(creep) {
+        const { ctx } = this;
+        const jobs = ctx
+            .residents('worker')
+            .map((c) => c.memory.colony.task)
+            .filter(
+                (t) =>
+                    t &&
+                    Game.time - t.tick <= 5 &&
+                    ['build', 'repair', 'upgradeController'].includes(t.method)
+            )
+            .map((t) => Game.getObjectById(t.target))
+            .filter(Boolean);
+        const anchor = nearest(creep, jobs) || nearest(creep, ctx.sites) || ctx.spawns[0];
+        if (anchor && creep.pos.getRangeTo(anchor) > 3)
+            creep.moveTo(anchor, { range: 3, reusePath: 7, maxRooms: 1 });
     }
     collect(creep) {
         const { ctx } = this;
@@ -203,8 +224,17 @@ export class EnergyFlow {
     deliver(creep, target) {
         if (!target || !this.ctx.freight.deliver(creep, target, RESOURCE_ENERGY)) return false;
         const m = creep.memory.colony;
-        if (m.fieldTrip && m.task.result === OK)
-            Object.assign(m.fieldTrip, { deliverAt: Game.time, to: target.id });
+        if (m.fieldTrip && m.task.result === OK) {
+            const trip = m.fieldTrip;
+            Object.assign(trip, { deliverAt: Game.time, to: target.id });
+            delete trip.workerDelivery;
+            if (target.body && target.memory.colony?.role === 'worker') {
+                const anchors = [...this.ctx.spawns, ...this.ctx.sites, this.ctx.room.controller];
+                trip.workerDelivery = anchors.some((a) => target.pos.getRangeTo(a) <= 3)
+                    ? 'atSite'
+                    : 'enRoute';
+            }
+        }
         return true;
     }
     extraHaulers() {

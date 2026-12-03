@@ -63,6 +63,8 @@ async function run() {
             return await require('./private-cpu.cjs')(server, bot, name, process.argv[2] === 'cpu-remote');
         if (energyTrial)
             return await require('./private-energy.cjs')(server, bot, name, process.argv[2] === 'energy-home');
+        if (process.argv[2] === 'energy-handoff')
+            return await require('./private-handoff.cjs')(server, bot, name);
         if (['account', 'account-raw'].includes(process.argv[2]))
             return await require('./private-account.cjs')(
                 server,
