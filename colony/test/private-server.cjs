@@ -21,7 +21,7 @@ async function run() {
     const server = new ScreepsServer({ path: dir, logdir: dir, port });
     const energyTrial = ['energy-home','energy-young'].includes(process.argv[2]);
     const roadTrial = ['worker-roads','worker-road-start'].includes(process.argv[2]);
-    const bundlePath = (process.argv[2] === 'pioneer-build' || energyTrial || roadTrial) && process.argv[3];
+    const bundlePath = (['pioneer-build','peaceful-upkeep'].includes(process.argv[2]) || energyTrial || roadTrial) && process.argv[3];
     const bundle = fs.readFileSync(bundlePath || path.join(__dirname, '../../build/colony/main.js'), 'utf8');
     const name = 'W1N1';
     console.log('Isolated world:', dir);
@@ -92,6 +92,7 @@ async function run() {
             return await require('./private-construction.cjs')(server,bot,name,process.argv[2]==='construction-alert');
         if (process.argv[2] === 'road-before-lab')
             return await require('./private-road-lab.cjs')(server, bot, name);
+        if(process.argv[2]==='peaceful-upkeep') return await require('./private-upkeep.cjs')(server,bot,name);
         if (process.argv[2] === 'energy-handoff')
             return await require('./private-handoff.cjs')(server, bot, name);
         if (['account', 'account-raw'].includes(process.argv[2]))

@@ -3,6 +3,7 @@ import { Population, canServe } from './population.js';
 import { EnergyFlow } from './energy-flow.js';
 import { WorkerRoads } from './worker-roads.js';
 import { Construction } from './construction.js';
+import { NewRoomUpkeep } from './upkeep.js';
 
 export class RoomEconomy {
     constructor(room, members, policy, memory, controllerAccess) {
@@ -28,6 +29,7 @@ export class RoomEconomy {
         this.construction = new Construction(this);
         if (this.spawns.length && !room.storage && room.controller.level >= 2 && room.controller.level <= 3)
             this.roads = new WorkerRoads(this);
+        if (this.roads && !this.construction.alert) this.upkeep = new NewRoomUpkeep(this);
         this.flow = new EnergyFlow(this);
         this.roads?.closeWindow();
         if (!controllerAccess) this.summary.controllerBlock = 'controller_access_required';
@@ -264,6 +266,10 @@ export class RoomEconomy {
             return act(creep, 'upgradeController', ctrl);
         const site = this.construction.siteFor(creep);
         if (site) return act(creep, 'build', site);
+        if (this.upkeep && mem.role === 'worker' && !mem.operation && mem.home === this.room.name) {
+            this.upkeep.available.add(creep);
+            return;
+        }
         const broken = nearest(
             creep,
             this.repairTargets().filter((s) => this.construction.maintain(s))
@@ -275,12 +281,14 @@ export class RoomEconomy {
         return (this.repairs ||= this.structures.filter(
             (s) =>
                 (s.my || [STRUCTURE_CONTAINER, STRUCTURE_ROAD].includes(s.structureType)) &&
-                s.hits <
-                    Math.min(
-                        s.hitsMax * 0.65,
-                        [STRUCTURE_RAMPART, STRUCTURE_WALL].includes(s.structureType) ? 50000 : Infinity
-                    )
+                s.hits < this.repairGoal(s)
         ));
+    }
+    repairGoal(s) {
+        return Math.min(
+            s.hitsMax * 0.65,
+            [STRUCTURE_RAMPART, STRUCTURE_WALL].includes(s.structureType) ? 50000 : Infinity
+        );
     }
     urgentRepair(creep) {
         const candidates = (this.decaying ||= this.repairTargets().filter((s) => {
@@ -441,7 +449,8 @@ export class RoomEconomy {
             case 'worker':
                 if (this.roads) {
                     this.worker(creep);
-                    return this.roads.observe(creep);
+                    if (!this.upkeep?.available.has(creep)) this.roads.observe(creep);
+                    return;
                 }
                 return this.worker(creep);
             case 'pioneer':

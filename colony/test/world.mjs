@@ -55,6 +55,7 @@ export function reset() {
         TERRAIN_MASK_WALL: 1,
         ORDER_BUY: 'buy',
         RESOURCE_ENERGY: 'energy',
+        BUILD_POWER: 5,
         WORK: 'work',
         MOVE: 'move',
         CARRY: 'carry',

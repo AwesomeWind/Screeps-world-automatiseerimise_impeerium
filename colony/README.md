@@ -45,6 +45,8 @@ Colony.boost('worker-name', 'LH') // 给有相应身体部件的 creep 登记 bo
 
 ## 游戏行为
 
+- 和平的 RCL 2–3 新房已有 Spawn、尚无 Storage 时，常规 Rampart 维修在目标耐久的 60% 启动，补到目标后结束；目标仍取 50000 与最大耐久 65% 中的较小值。同一处日常维修每 tick 最多派一名本地工人，保级、遇敌和临近衰减抢修仍优先。已批准的共用路段有主建工人时，现场范围内最多再派一名携能的空闲工人，前提是按剩余进度、部件和现有能量估算至少能提前一个 tick。实际派工可看 `upkeepWorkers`、`workerRoads.helper` 和 `constructionWorkers`。
+
 - 成熟房间在 300 tick 的采样周期内观测到同格至少 8 次可节省移动 tick 的载货通行时，优先铺设该格，再考虑扩产 Lab。若一座 Lab 能与在用 Lab 首次组成反应范围合适的三座组合，且工业预算、产物目标和至少一批原料都满足，它可以先于该路段。建造与派工共用此顺序。
 - 每次只新开一处扩产 Lab；若其他在建 Lab 均无法解锁反应，可另开一个能解锁的工地。已有的多个同级 Lab 工地优先完成进度最高的一个。`planning.construction.waitingForSlot` 记录因房内名额已满等待的最高优先候选，`opened` 中的 `reason` 可区分 `movement_saving`、`reaction_unlock` 和 `lab_expansion`。
 
@@ -54,7 +56,7 @@ Colony.boost('worker-name', 'LH') // 给有相应身体部件的 creep 登记 bo
 - 城市规划器提供蓝图和候选路段。建造模块统一选择开工项目及 worker 的施工目标。和平发展阶段优先首座 Spawn、尚无容器的能源矿点、Extension、已选共用路段，再安排首座 Tower 和后续设施。控制器保级、紧急补能和抢修仍可打断施工。
 - RCL 1–3 的和平房间在 Spawn 至控制器工作范围（3 格）的道路连通后才开放常规防御工程。蓝图中保护核心建筑的 Rampart 必须等该建筑实际存在。此前已建在未来建筑位置上的 Rampart 暂缓常规加固，保留临近衰减的抢修。用 `Colony.status(room).planning.construction` 查看防御状态、道路连通、已有空地保护罩数量和本轮开工；`constructionWorkers` 记录当 tick 已分配的工地目标。
 
-- 已有 Spawn、没有 Storage 的 RCL 2–3 房间先记录 300 tick 的工人出行。随后用工人身体、载荷、路面和实际通行记录选择控制器与普通工地的共用道路，每段最多三格，同时只安排一名可用工人铺路。非道路施工和升级的实际进度为铺路累积额度。保级和抢修优先，同一处紧急抢修尽量由一名附近工人完成。
+- 已有 Spawn、没有 Storage 的 RCL 2–3 房间先记录 300 tick 的工人出行。随后用工人身体、载荷、路面和实际通行记录选择控制器与普通工地的共用道路，每段最多三格，指定一名主建工人，符合上述条件时由一名现场工人协助。非道路施工和升级的实际进度为铺路累积额度。保级和抢修优先，同一处紧急抢修尽量由一名附近工人完成。
 - `Colony.status(room).workerRoads` 包含当前及上个 300 tick 窗口的道路、普通施工、升级、矿点运输交付与实际往返样本。往返从开始补能到重新在同一目标成功工作，包含等待，只统计位置有改变的行程。`byTarget` 可用于比较同一目标。路段坐标按 `x * 50 + y` 编码。
 
 - 本地能量矿按矿旁容器和掉落量判断积压。持续积压且房内有收货需求时，母房按运输往返耗时和实收货量安排额外 hauler；没有 Storage 的房间可向工地附近的工人或周转容器送货。矿工在相邻容器有空间时同 tick 卸货、采能。刷新前仍有明显余量，且近期已确认运输交付、矿旁库存已降下时，才提高采集岗位投入。
@@ -137,6 +139,7 @@ node --no-node-snapshot colony/test/private-server.cjs campaign
 node --no-node-snapshot colony/test/private-server.cjs outpost
 node --no-node-snapshot colony/test/private-server.cjs tick-speed
 node --no-node-snapshot colony/test/private-server.cjs worker-road-start
+node --no-node-snapshot colony/test/private-server.cjs peaceful-upkeep
 node --no-node-snapshot colony/test/private-server.cjs construction-peace
 node --no-node-snapshot colony/test/private-server.cjs construction-alert
 node --no-node-snapshot colony/test/private-server.cjs road-before-lab

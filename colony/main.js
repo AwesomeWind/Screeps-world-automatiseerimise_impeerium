@@ -93,6 +93,7 @@ export function loop() {
                     if (creep.memory.colony.operation) expeditions.run(creep, ctx);
                     else ctx.runResident(creep);
                 }
+                ctx.upkeep?.finish();
             },
             ctx.room.name
         );
