@@ -1,5 +1,6 @@
 import { fits } from './city.js';
 import { amount, approachable, nearest } from './logistics.js';
+import { reagents } from './industry.js';
 
 const tile = (x, y) => x * 50 + y;
 const core = new Set(['spawn', 'tower', 'storage', 'terminal']);
@@ -9,6 +10,8 @@ const order = [
     'container',
     'terminal',
     'extractor',
+    'reactionLab',
+    'trafficRoad',
     'lab',
     'factory',
     'link',
@@ -16,6 +19,9 @@ const order = [
     'road',
     'constructedWall'
 ];
+const defaultRank = (name) => 10 + order.indexOf(name);
+const reactionLabRank = defaultRank('reactionLab'),
+    trafficRoadRank = defaultRank('trafficRoad');
 
 export class Construction {
     constructor(ctx) {
@@ -68,6 +74,43 @@ export class Construction {
         if (this.plannedCore.has(tile(pos.x, pos.y))) return 'future';
         return 'perimeter';
     }
+    reactionNeedsFirstCluster() {
+        const ctx = this.ctx;
+        if (!ctx.policy.industry || !ctx.canInvest) return false;
+        const labs = ctx.byType('lab');
+        if (labs.length < 2) return false;
+        const product = ctx.policy.reaction,
+            inputs = reagents(product);
+        const stores = [...ctx.stock, ...labs, ...ctx.byType('factory')];
+        if (
+            inputs.length !== 2 ||
+            stores.reduce((sum, s) => sum + amount(s, product), 0) >= ctx.policy.stockTarget
+        )
+            return false;
+        this.inputStock = inputs.map((res) => ctx.stock.reduce((n, s) => n + amount(s, res), 0));
+        this.inputs = inputs;
+        // An existing reaction triangle makes the next lab an expansion, even if a lab is temporarily busy.
+        return !labs.some((out) => labs.filter((l) => l !== out && l.pos.getRangeTo(out) <= 2).length >= 2);
+    }
+    unlocksReaction(pos) {
+        this.needsCluster ??= this.reactionNeedsFirstCluster();
+        if (!this.needsCluster) return false;
+        const labs = this.ctx.byType('lab');
+        const candidate = { pos };
+        const group = [...labs, candidate];
+        const inRange = (a, b) => Math.max(Math.abs(a.pos.x - b.pos.x), Math.abs(a.pos.y - b.pos.y)) <= 2;
+        return group.some((out) => {
+            const sources = group.filter((l) => l !== out && inRange(out, l));
+            return sources.some((a) =>
+                sources.some(
+                    (b) =>
+                        a !== b &&
+                        this.inputStock[0] + amount(a, this.inputs[0]) >= 5 &&
+                        this.inputStock[1] + amount(b, this.inputs[1]) >= 5
+                )
+            );
+        });
+    }
     rank(type, pos) {
         const ctx = this.ctx;
         if (type === 'spawn') return !ctx.spawns.length || (!this.young && !this.alert) ? 0 : 6;
@@ -90,6 +133,16 @@ export class Construction {
         if (type === 'extension') return 4;
         if (type === 'road' && ctx.roads?.enabled && ctx.roads.state.segment.includes(tile(pos.x, pos.y)))
             return 5;
+        const k = tile(pos.x, pos.y);
+        const use = this.ctx.memory.traffic?.[k];
+        if (
+            !this.young &&
+            type === 'road' &&
+            (ctx.memory.trafficRoadSites?.includes(k) ||
+                (use?.usefulVisits >= 8 && Game.time - use.usefulSince < 300))
+        )
+            type = 'trafficRoad';
+        if (!this.young && type === 'lab' && this.unlocksReaction(pos)) type = 'reactionLab';
         const index = order.indexOf(type);
         return index < 0 ? 30 : 10 + index;
     }
@@ -146,7 +199,15 @@ export class Construction {
             const score = this.rank(site.structureType, site.pos);
             if (!Number.isFinite(score)) continue;
             const distance = creep.pos.getRangeTo(site);
-            if (score < bestRank || (score === bestRank && distance < bestDistance)) {
+            const comparingLabs =
+                site.structureType === 'lab' &&
+                best?.structureType === 'lab' &&
+                site.progress !== best.progress;
+            if (
+                score < bestRank ||
+                (score === bestRank &&
+                    (comparingLabs ? site.progress > best.progress : distance < bestDistance))
+            ) {
                 best = site;
                 bestRank = score;
                 bestDistance = distance;
@@ -172,6 +233,13 @@ export class Construction {
             if (o.my || ['road', 'container'].includes(o.structureType))
                 counts[o.structureType] = (counts[o.structureType] || 0) + 1;
         const siteTiles = new Set(ctx.sites.map((s) => tile(s.pos.x, s.pos.y)));
+        if (ctx.memory.trafficRoadSites)
+            ctx.memory.trafficRoadSites = ctx.memory.trafficRoadSites.filter((k) =>
+                ctx.sites.some((s) => s.structureType === 'road' && tile(s.pos.x, s.pos.y) === k)
+            );
+        const labSites = ctx.sites.filter((s) => s.structureType === 'lab');
+        let labOpen = labSites.length > 0;
+        let unlockOpen = labSites.some((s) => this.unlocksReaction(s.pos));
         const managed = ctx.roads?.enabled && policy.buildSites > 0;
         let ordinaryRoadOpen = ctx.sites.some((s) => s.structureType === 'road');
         const segment = new Set(ctx.roads?.state.segment || []);
@@ -195,6 +263,8 @@ export class Construction {
             const allowed = CONTROLLER_STRUCTURES[c.type]?.[room.controller.level] || 0;
             if ((counts[c.type] || 0) >= allowed) continue;
             const k = tile(c.x, c.y);
+            const unlock = c.type === 'lab' && rank === reactionLabRank;
+            if (c.type === 'lab' && labOpen && (!unlock || unlockOpen)) continue;
             if (this.young && !managed && c.type === 'road' && ordinaryRoadOpen) continue;
             if (managed && c.type === 'road') {
                 const cost = room.getTerrain().get(c.x, c.y) & TERRAIN_MASK_SWAMP ? 1500 : 300;
@@ -215,14 +285,30 @@ export class Construction {
                 if (report.conflicts.length < 12) report.conflicts.push(c);
                 continue;
             }
-            if (report.placed + ctx.sites.length >= limit || siteTiles.has(k)) continue;
+            if (siteTiles.has(k)) continue;
+            const reason = unlock
+                ? 'reaction_unlock'
+                : rank === trafficRoadRank
+                  ? 'movement_saving'
+                  : c.type === 'lab'
+                    ? 'lab_expansion'
+                    : undefined;
+            if (report.placed + ctx.sites.length >= limit) {
+                report.construction.waitingForSlot ||= { type: c.type, x: c.x, y: c.y, rank, reason };
+                continue;
+            }
             const code = room.createConstructionSite(c.x, c.y, c.type);
             if (code === OK) {
                 if (c.type === 'road') {
                     openRoad = true;
                     ordinaryRoadOpen = true;
+                    if (rank === trafficRoadRank) (ctx.memory.trafficRoadSites ||= []).push(k);
                 }
-                report.construction.opened.push({ type: c.type, x: c.x, y: c.y, rank });
+                if (c.type === 'lab') {
+                    labOpen = true;
+                    if (unlock) unlockOpen = true;
+                }
+                report.construction.opened.push({ type: c.type, x: c.x, y: c.y, rank, reason });
                 siteTiles.add(k);
                 counts[c.type] = (counts[c.type] || 0) + 1;
                 report.placed++;

@@ -43,6 +43,24 @@ for (let i = 0; i < 32; i++) {
     loop();
 }
 assert.ok(Colony.status(labRoom.name).planning.trafficRoads > 0);
+const observed = Memory.colony.rooms[labRoom.name].traffic;
+assert.ok(!observed[408].usefulVisits, 'full-speed loaded hauler on plains earns no movement bonus');
+const slow = creep(labRoom, 'slow', [WORK, WORK, CARRY, MOVE]);
+slow.store.energy = 50;
+for (let i = 0; i < 20; i++) {
+    slow.pos = new Position(12 + (i % 2), 12, labRoom.name);
+    Game.time++;
+    loop();
+}
+const hot = observed[612];
+assert.equal(hot.usefulVisits, 8, 'recurring slow loaded crossings qualify for road priority');
+Game.time += 301;
+slow.pos = new Position(13, 12, labRoom.name);
+loop();
+Game.time++;
+slow.pos = new Position(12, 12, labRoom.name);
+loop();
+assert.equal(observed[612].usefulVisits, 1, 'expired crossings are not carried forward');
 console.log('PASS progressive city, occupied tiles, colony spawn, lab layout and roads');
 
 // Shard3 legacy blueprint, including a legitimate terminal/road overlap and an active spawn site.

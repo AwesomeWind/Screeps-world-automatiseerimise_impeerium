@@ -90,6 +90,8 @@ async function run() {
             return await require('./private-energy.cjs')(server, bot, name, process.argv[2] === 'energy-home');
         if (['construction-peace','construction-alert'].includes(process.argv[2]))
             return await require('./private-construction.cjs')(server,bot,name,process.argv[2]==='construction-alert');
+        if (process.argv[2] === 'road-before-lab')
+            return await require('./private-road-lab.cjs')(server, bot, name);
         if (process.argv[2] === 'energy-handoff')
             return await require('./private-handoff.cjs')(server, bot, name);
         if (['account', 'account-raw'].includes(process.argv[2]))

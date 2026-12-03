@@ -148,14 +148,48 @@ function design(ctx, occupied) {
     return { cells, labAccess: labs.lanes };
 }
 
+// Only consecutive observed positions establish a traversal. Use the load before moving.
+function recordRoadBenefit(ctx, creep, key, load, traffic) {
+    const m = creep.memory.colony,
+        prev = m.loadedStep;
+    const { x, y } = creep.pos;
+    if (
+        prev?.tick === Game.time - 1 &&
+        prev.room === ctx.room.name &&
+        prev.key !== key &&
+        Math.max(Math.abs(Math.floor(prev.key / 50) - x), Math.abs((prev.key % 50) - y)) === 1
+    ) {
+        const factor = ctx.room.getTerrain().get(x, y) & TERRAIN_MASK_SWAMP ? 10 : 2;
+        if (Math.ceil((prev.weight * factor) / prev.power) > Math.ceil(prev.weight / prev.power)) {
+            const e = (traffic[key] ||= { visits: 0 });
+            if (e.usefulSince == null || Game.time - e.usefulSince >= 300) {
+                e.usefulSince = Game.time;
+                e.usefulVisits = 0;
+            }
+            e.usefulVisits = Math.min(8, e.usefulVisits + 1);
+            e.last = Game.time;
+        }
+    }
+    const move = load && creep.getActiveBodyparts(MOVE);
+    if (!move || creep.body.some((p) => p.boost && (p.type === MOVE || p.type === CARRY))) {
+        delete m.loadedStep;
+        return;
+    }
+    const weight =
+        Math.ceil(load / 50) + creep.body.filter((p) => p.type !== MOVE && p.type !== CARRY).length;
+    m.loadedStep = { key, room: ctx.room.name, tick: Game.time, power: 2 * move, weight };
+}
 function recordTraffic(ctx) {
     const traffic = (ctx.memory.traffic ||= {});
     for (const creep of ctx.members) {
-        if (creep.room.name !== ctx.room.name || !creep.store.getUsedCapacity()) continue;
+        if (creep.room.name !== ctx.room.name) continue;
         const { x, y } = creep.pos;
         if (x < 2 || y < 2 || x > 47 || y > 47) continue;
         const key = tile(x, y),
             mem = creep.memory.colony;
+        const load = creep.store.getUsedCapacity();
+        if (!ctx.construction.young) recordRoadBenefit(ctx, creep, key, load, traffic);
+        if (!load) continue;
         if (mem.lastTile === key && mem.lastRoom === ctx.room.name) continue;
         mem.lastTile = key;
         mem.lastRoom = ctx.room.name;
@@ -214,7 +248,11 @@ export function planCity(ctx) {
             delete traffic[key];
             continue;
         }
-        if (entry.visits >= 8 && !roadPads.has(Number(key)) && fits('road', occupied.get(Number(key)))) {
+        if (
+            (entry.visits >= 8 || (entry.usefulVisits >= 8 && Game.time - entry.usefulSince < 300)) &&
+            !roadPads.has(Number(key)) &&
+            fits('road', occupied.get(Number(key)))
+        ) {
             extra.push({ type: 'road', x: Math.floor(key / 50), y: key % 50 });
         }
     }

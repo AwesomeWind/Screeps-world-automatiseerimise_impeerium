@@ -90,3 +90,83 @@ assert.equal(test.urgentRepair(worker)?.id, legacy.id, 'existing covers can stil
 structure(r, 'tower', {}, 22, 25);
 assert.equal(ctx().construction.maintain(legacy), true);
 console.log('PASS construction dependencies, trunk readiness, shared slot and worker ranking');
+
+// A mature room with three inherited lab sites must free a slot without destroying invested work.
+reset();
+const home = room('W8N8', 8);
+structure(home, 'spawn', { energy: 300 });
+const stock = structure(home, 'storage', { energy: 20000, O: 5, H: 5 });
+structure(home, 'lab', {}, 30, 30);
+structure(home, 'lab', {}, 32, 30);
+const builder = creep(home, 'builder', [WORK, CARRY, MOVE], { colony: { role: 'worker', home: home.name } });
+const matureMemory = { traffic: { 1224: { visits: 30, last: Game.time } } };
+const make = () =>
+    new RoomEconomy(
+        home,
+        [builder],
+        { ...policy, industry: true, reaction: 'OH', stockTarget: 1000 },
+        matureMemory,
+        true
+    );
+const labSite = (id, x, y, progress) => ({
+    id,
+    my: true,
+    structureType: 'lab',
+    pos: new Position(x, y, home.name),
+    progress,
+    progressTotal: 50000
+});
+const finish = labSite('finish', 38, 35, 30000),
+    unlock = labSite('unlock', 31, 29, 100),
+    extra = labSite('extra', 40, 35, 1200);
+const busySites = [extra, finish, unlock],
+    road = { type: 'road', x: 24, y: 24 },
+    lab = { type: 'lab', x: 31, y: 29 };
+const incoming = [lab, road, { type: 'lab', x: 40, y: 35 }];
+const open = (ctx, items = incoming) => {
+    home.sites = [];
+    ctx.construction.open(items, new Map(), { placed: 0, conflicts: [] });
+    return home.sites;
+};
+home.objects[FIND_MY_CONSTRUCTION_SITES] = busySites;
+let mature = make();
+assert.equal(mature.construction.siteFor(builder), finish, 'finish the most advanced equal-value lab first');
+assert.equal(open(mature).length, 0);
+CONTROLLER_STRUCTURES.lab = { 8: 10 };
+home.objects[FIND_MY_CONSTRUCTION_SITES] = [extra, unlock];
+matureMemory.traffic[1224].usefulSince = Game.time;
+matureMemory.traffic[1224].usefulVisits = 8;
+mature = make();
+assert.deepEqual(
+    open(mature).map((c) => c.t),
+    ['road'],
+    'opened slot goes to a proven road'
+);
+const roadSite = {
+    id: 'road',
+    my: true,
+    structureType: 'road',
+    pos: new Position(24, 24, home.name),
+    progress: 0,
+    progressTotal: 300
+};
+home.objects[FIND_MY_CONSTRUCTION_SITES] = [roadSite, extra, unlock];
+mature = make();
+assert.equal(mature.construction.siteFor(builder), roadSite);
+mature = make();
+mature.canInvest = true;
+assert.equal(
+    mature.construction.siteFor(builder),
+    unlock,
+    'ready reaction geometry and inputs can unlock production'
+);
+stock.store.H = 4;
+mature = make();
+mature.canInvest = true;
+assert.equal(mature.construction.siteFor(builder), roadSite, 'insufficient input cannot unlock a reaction');
+stock.store.H = 5;
+structure(home, 'lab', {}, 31, 31);
+mature = make();
+mature.canInvest = true;
+assert.equal(mature.construction.siteFor(builder), roadSite, 'a further lab is expansion');
+console.log('PASS road versus lab priority and recovery from occupied slots');

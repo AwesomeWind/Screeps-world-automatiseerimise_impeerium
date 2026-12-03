@@ -45,6 +45,9 @@ Colony.boost('worker-name', 'LH') // 给有相应身体部件的 creep 登记 bo
 
 ## 游戏行为
 
+- 成熟房间在 300 tick 的采样周期内观测到同格至少 8 次可节省移动 tick 的载货通行时，优先铺设该格，再考虑扩产 Lab。若一座 Lab 能与在用 Lab 首次组成反应范围合适的三座组合，且工业预算、产物目标和至少一批原料都满足，它可以先于该路段。建造与派工共用此顺序。
+- 每次只新开一处扩产 Lab；若其他在建 Lab 均无法解锁反应，可另开一个能解锁的工地。已有的多个同级 Lab 工地优先完成进度最高的一个。`planning.construction.waitingForSlot` 记录因房内名额已满等待的最高优先候选，`opened` 中的 `reason` 可区分 `movement_saving`、`reaction_unlock` 和 `lab_expansion`。
+
 - Lab 蓝图优先尝试两种朝向的 10 座阵形；狭窄地形可以使用三座直线或 L 形组合。选址会保留已有 Lab 和工地，并为新布局预留通向 Lab 相邻交接位的步行空间。
 - `Colony.status(room).planning.blueprint` 记录蓝图验收时间、主 Spawn 起点、已支持建筑类型的远期数量缺口、可参与反应的最大输出 Lab 数，以及控制器、矿旁容器、Storage、Terminal 和 Lab 的服务距离。`steps` 从可通行的相邻出生格开始，按完整蓝图建成后的八方向可行走步数计算，`null` 表示不可达。无矿旁容器时会明确标记 `missing`。这些步数不含疲劳和拥堵。已保存蓝图会在规划轮次接受相同检查，布局和占位不变时复用结果。
 
@@ -136,6 +139,7 @@ node --no-node-snapshot colony/test/private-server.cjs tick-speed
 node --no-node-snapshot colony/test/private-server.cjs worker-road-start
 node --no-node-snapshot colony/test/private-server.cjs construction-peace
 node --no-node-snapshot colony/test/private-server.cjs construction-alert
+node --no-node-snapshot colony/test/private-server.cjs road-before-lab
 node colony/test/compare-worker-roads.cjs /path/to/previous/main.js
 node --no-node-snapshot colony/test/private-server.cjs energy-home
 node --no-node-snapshot colony/test/private-server.cjs energy-young
