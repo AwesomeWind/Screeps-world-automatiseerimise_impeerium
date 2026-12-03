@@ -126,6 +126,7 @@ node --no-node-snapshot colony/test/private-server.cjs remote
 node --no-node-snapshot colony/test/private-server.cjs campaign
 node --no-node-snapshot colony/test/private-server.cjs outpost
 node --no-node-snapshot colony/test/private-server.cjs tick-speed
+node --no-node-snapshot colony/test/private-server.cjs worker-road-start
 node colony/test/compare-worker-roads.cjs /path/to/previous/main.js
 node --no-node-snapshot colony/test/private-server.cjs energy-home
 node --no-node-snapshot colony/test/private-server.cjs energy-young
@@ -142,6 +143,8 @@ node --no-node-snapshot colony/test/private-server.cjs market-reserve
 ```
 
 隔离私服及其子进程默认对本地存储 RPC 使用 TCP_NODELAY，仍逐 tick 等待用户代码、房间和数据库结算。设置 `COLONY_TEST_RPC=default` 可复测原始传输设置。`tick-speed` 统计 150 个完整 tick 的墙钟耗时，`compare-worker-roads` 并行运行两个独立世界，比较普通施工、升级、运输交付和相同路径的实际行走。
+
+当普通建设量很低时，已观测到工人受益的首段共用路可获得一次启动额度，仅用于不超过三格的平地路段，最高 900 能量的施工进度。后续额度来自已结算的普通建设与升级。
 
 每次运行使用临时世界、独立端口和合成玩家。引擎和 common 固定为该私服发行版配套版本。四个场景分别核对开荒与补员、工业与订单结算、外矿运输与撤回、预定与殖民后切换进攻。最后一个场景在确认拓荒工人实际施工后，缩短首座 Spawn 的剩余工期，并使用低耐久的测试敌方 Spawn。
 

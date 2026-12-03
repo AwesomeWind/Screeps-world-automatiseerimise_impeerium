@@ -121,7 +121,8 @@ export class WorkerRoads {
             hub = ctx.spawns[0].pos;
         for (const k of Object.keys(s.heat)) if (Game.time - s.heat[k].last > 600) delete s.heat[k];
         s.segment = s.segment.filter((k) => !paved.has(k) && canPlace(point(k)));
-        if (!s.segment.length && this.enabled && !ctx.hostiles.length && s.allowance >= 300) {
+        const starter = !s.started && !s.committed;
+        if (!s.segment.length && this.enabled && !ctx.hostiles.length && (s.allowance >= 300 || starter)) {
             const jobs = ctx.sites.filter((j) => j.structureType !== STRUCTURE_ROAD);
             const depot = ctx.bins.find((bin) => bin.pos.getRangeTo(hub) <= 2);
             const origin = depot?.pos || hub;
@@ -173,6 +174,7 @@ export class WorkerRoads {
                                 ? 1
                                 : 0;
                     const factor = ctx.room.getTerrain().get(pos.x, pos.y) & TERRAIN_MASK_SWAMP ? 5 : 1;
+                    if ((s.allowance || 0) < 300 && (!starter || !shared || factor !== 1)) continue;
                     const score = (build + ctrl) / factor;
                     if (score < (shared ? 3 : 8)) continue;
                     const connected = i === 0 || paved.has(path[i - 1]);
@@ -189,9 +191,16 @@ export class WorkerRoads {
             );
             const seed = choices[0];
             if (seed) {
+                const seedCredit = starter && (s.allowance || 0) < 300;
                 for (const k of seed.path.slice(seed.i, seed.i + 3)) {
                     if (paved.has(k) || !canPlace(point(k))) break;
+                    const pos = point(k);
+                    if (seedCredit && ctx.room.getTerrain().get(pos.x, pos.y) & TERRAIN_MASK_SWAMP) break;
                     s.segment.push(k);
+                }
+                if (s.segment.length) {
+                    if (seedCredit) s.allowance = s.segment.length * 300;
+                    s.started = true;
                 }
             }
         }

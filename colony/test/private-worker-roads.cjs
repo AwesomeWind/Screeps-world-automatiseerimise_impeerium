@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { performance } = require('node:perf_hooks');
 
-module.exports = async function roads(server, bot, room) {
+module.exports = async function roads(server, bot, room, lowBudget=false) {
     const { db, env } = server.common.storage,
         world = server.world,
         C = server.common.configManager.config.common.constants;
@@ -21,13 +21,20 @@ module.exports = async function roads(server, bot, room) {
     const bin = { hits: 250000, hitsMax: 250000, nextDecayTime: 1000, storeCapacity: 2000 };
     await add('container', 35, 25, { ...bin, store: { energy: 1800 } });
     await add('container', 26, 25, { ...bin, store: { energy: 1600 } });
-    await add('constructionSite', 10, 22, {
+    if (!lowBudget) await add('constructionSite', 10, 22, {
         user: bot.id,
         structureType: 'container',
         progress: 0,
         progressTotal: 5000
     });
     const memories = {};
+    const rooms = {};
+    if(lowBudget){
+        const heat={};
+        for(let x=21;x<=25;x++)for(let y=23;y<=27;y++)heat[x*50+y]={build:5,controller:5,last:0};
+        rooms[room]={layout:{cells:[]},workerRoads:{since:-300,heat,segment:[],allowance:6.5,
+            window:{start:0,road:0,otherBuild:0,upgrade:0,delivered:0,trips:{}}}};
+    }
     for (const [name, role, x, y, w, c, m] of [
         ['worker-a', 'worker', 25, 24, 3, 2, 2],
         ['worker-b', 'worker', 26, 24, 3, 2, 2],
@@ -56,7 +63,7 @@ module.exports = async function roads(server, bot, room) {
         JSON.stringify({
             creeps: memories,
             colony: {
-                rooms: {},
+                rooms,
                 intel: {},
                 operations: {},
                 boosts: {},
@@ -70,6 +77,19 @@ module.exports = async function roads(server, bot, room) {
         })
     );
     await server.start();
+    if(lowBudget){
+        let placed;
+        for(let tick=1;tick<=300;tick++){
+            await server.tick();
+            const data=await world.roomObjects(room);
+            if(data.some(o=>o.type==='constructionSite' && o.structureType==='road'))placed ||= tick;
+            if(data.some(o=>o.type==='road')){
+                assert.ok(placed && placed<=51);
+                console.log(JSON.stringify({placed,completed:tick}));return;
+            }
+        }
+        assert.fail('Low construction volume prevented first shared road');
+    }
     const stats = { road: 0, otherBuild: 0, upgrade: 0, delivered: 0, trips: {}, builtRoads: 0 };
     const tracks = new Map();
     const phases = [];

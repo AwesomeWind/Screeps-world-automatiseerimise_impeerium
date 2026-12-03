@@ -24,7 +24,7 @@ const context = () => new RoomEconomy(r, [...workers, carrier], policy, mem, tru
 let ctx = context();
 assert.ok(ctx.roads, 'young room must track worker travel');
 Game.time += 301;
-mem.workerRoads.allowance = 300;
+mem.workerRoads.allowance = 6.5; // W49N42's measured 300-tick warmup in a maintenance-heavy room.
 mem.workerRoads.heat = {
     1224: { controller: 4, build: 3, last: Game.time },
     1173: { controller: 3, build: 5, last: Game.time },
@@ -36,6 +36,16 @@ assert.ok(
     'start the shared approach by the spawn'
 );
 const road = site('paved', 'road', 24, 24);
+assert.ok(mem.workerRoads.started && mem.workerRoads.allowance >= 300 && mem.workerRoads.allowance <= 900);
+const initialSegment = [...mem.workerRoads.segment];
+mem.workerRoads.segment = [];
+mem.workerRoads.allowance = 0;
+assert.deepEqual(
+    ctx.roads.pickSegment(() => true, new Set()),
+    [],
+    'starter is granted only once'
+);
+mem.workerRoads.segment = initialSegment;
 mem.workerRoads.allowance = 300;
 r.objects[FIND_MY_CONSTRUCTION_SITES].push(road);
 for (const w of workers) w.store.energy = 50;
