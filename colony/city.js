@@ -13,7 +13,7 @@ function indexOccupants(ctx) {
     return occupied;
 }
 
-function fits(type, occupants) {
+export function fits(type, occupants) {
     if (!occupants || occupants.includes(type)) return true;
     if (type === 'rampart') return !occupants.includes('constructedWall');
     return occupants.every(
@@ -168,20 +168,6 @@ function design(ctx, occupied) {
     return { cells };
 }
 
-const priority = [
-    'spawn',
-    'extension',
-    'tower',
-    'container',
-    'storage',
-    'terminal',
-    'extractor',
-    'lab',
-    'factory',
-    'rampart',
-    'road'
-];
-
 function recordTraffic(ctx) {
     const traffic = (ctx.memory.traffic ||= {});
     for (const creep of ctx.members) {
@@ -209,14 +195,7 @@ export function planCity(ctx) {
     const occupied = indexOccupants(ctx);
     if (!memory.layout) memory.layout = design(ctx, occupied);
     else repairPads(ctx, memory.layout.cells, occupied);
-    const siteTiles = new Set(ctx.sites.map((s) => tile(s.pos.x, s.pos.y)));
-    const counts = {};
-    for (const obj of [...ctx.structures, ...ctx.sites]) {
-        if (obj.my || ['container', 'road'].includes(obj.structureType))
-            counts[obj.structureType] = (counts[obj.structureType] || 0) + 1;
-    }
     const report = { tick: Game.time, placed: 0, conflicts: [], trafficRoads: 0 };
-    const limit = Math.max(ctx.spawns.length ? 0 : 1, policy.buildSites);
     const roadPads = new Set(memory.layout.cells.map((c) => tile(c.x, c.y)));
     const extra = [];
     for (const [key, entry] of Object.entries(traffic)) {
@@ -229,16 +208,8 @@ export function planCity(ctx) {
         }
     }
     report.trafficRoads = extra.length;
-    let cells = [...extra, ...memory.layout.cells].sort(
-        (a, b) => priority.indexOf(a.type) - priority.indexOf(b.type)
-    );
-    const active = ctx.roads?.enabled && policy.buildSites > 0;
-    const spareWorker =
-        active &&
-        ctx.summary.health === 'stable' &&
-        ctx.residents('worker').filter((c) => c.room.name === room.name).length >= 2;
-    let workerRoadPlaced = false;
-    if (active) {
+    let cells = [...extra, ...memory.layout.cells];
+    if (ctx.roads?.enabled && policy.buildSites > 0) {
         const reserved = new Set(
             memory.layout.cells
                 .filter((c) => !['road', 'container', 'rampart'].includes(c.type))
@@ -258,45 +229,8 @@ export function planCity(ctx) {
             !reserved.has(tile(p.x, p.y)) &&
             fits('road', occupied.get(tile(p.x, p.y)));
         const segment = ctx.roads.pickSegment(canPlace, paved);
-        const critical = cells.filter((c) => c.type === 'spawn' || c.type === 'tower');
-        cells = [
-            ...critical,
-            ...segment,
-            ...cells.filter((c) => !['road', 'spawn', 'tower'].includes(c.type))
-        ];
-        workerRoadPlaced = ctx.sites.some(
-            (s) => s.structureType === 'road' && segment.some((c) => c.x === s.pos.x && c.y === s.pos.y)
-        );
+        cells = [...segment, ...memory.layout.cells.filter((c) => c.type !== 'road')];
     }
-    for (const c of cells) {
-        if (
-            active &&
-            c.type === 'road' &&
-            (!spareWorker ||
-                workerRoadPlaced ||
-                (ctx.roads.state.allowance || 0) <
-                    (room.getTerrain().get(c.x, c.y) & TERRAIN_MASK_SWAMP ? 1500 : 300) ||
-                ctx.room.controller.ticksToDowngrade < 3000 ||
-                ctx.hostiles.length)
-        )
-            continue;
-        const allowed = CONTROLLER_STRUCTURES[c.type]?.[room.controller.level] || 0;
-        if ((counts[c.type] || 0) >= allowed) continue;
-        const key = tile(c.x, c.y);
-        const occupants = occupied.get(key);
-        if (occupants?.includes(c.type)) continue;
-        if (!fits(c.type, occupants)) {
-            if (report.conflicts.length < 12) report.conflicts.push(c);
-            continue;
-        }
-        if (report.placed + ctx.sites.length >= limit || siteTiles.has(key)) continue;
-        const code = room.createConstructionSite(c.x, c.y, c.type);
-        if (code === OK) {
-            if (active && c.type === 'road') workerRoadPlaced = true;
-            siteTiles.add(key);
-            counts[c.type] = (counts[c.type] || 0) + 1;
-            report.placed++;
-        } else if (code === -8) break;
-    }
+    ctx.construction.open(cells, occupied, report);
     ctx.summary.planning = memory.planning = report;
 }

@@ -36,6 +36,7 @@ Colony.boost('worker-name', 'LH') // 给有相应身体部件的 creep 登记 bo
 |---|---|
 | `reserveEnergy` | 房间 storage 与 terminal 的合计能量保留量，也是判断对外投入的条件 |
 | `workers`、`defenders`、`buildSites` | 通用工人目标数、防御编制和同时开放的工地数。平时最低防御配置在出现威胁时征募 |
+| `fortifyEarly` | 提前保护已有核心建筑，并优先建设首座 Tower。默认关闭，defense 预设开启。房内有敌方 creep 时自动采用应急顺序。 |
 | `scout`、`remoteLimit`、`colonyLimit`、`raidLimit` | 侦察开关、每母房外矿数、同时进行的殖民数和每母房攻击行动数 |
 | `colonyTarget` | 指定允许殖民的邻房。空字符串允许自动选房。指定后即使该房建成，也只允许这一目标。 |
 | `industry`、`reaction`、`commodity`、`stockTarget` | 工业开关、Lab 与 Factory 的目标产品和库存目标。所选配方使用游戏常量校验 |
@@ -43,6 +44,9 @@ Colony.boost('worker-name', 'LH') // 给有相应身体部件的 creep 登记 bo
 | `cpuFloor` | CPU bucket 低于此值时延后工业、市场和城市规划 |
 
 ## 游戏行为
+
+- 城市规划器提供蓝图和候选路段。建造模块统一选择开工项目及 worker 的施工目标。和平发展阶段优先首座 Spawn、尚无容器的能源矿点、Extension、已选共用路段，再安排首座 Tower 和后续设施。控制器保级、紧急补能和抢修仍可打断施工。
+- RCL 1–3 的和平房间在 Spawn 至控制器工作范围（3 格）的道路连通后才开放常规防御工程。蓝图中保护核心建筑的 Rampart 必须等该建筑实际存在。此前已建在未来建筑位置上的 Rampart 暂缓常规加固，保留临近衰减的抢修。用 `Colony.status(room).planning.construction` 查看防御状态、道路连通、已有空地保护罩数量和本轮开工；`constructionWorkers` 记录当 tick 已分配的工地目标。
 
 - 已有 Spawn、没有 Storage 的 RCL 2–3 房间先记录 300 tick 的工人出行。随后用工人身体、载荷、路面和实际通行记录选择控制器与普通工地的共用道路，每段最多三格，同时只安排一名可用工人铺路。非道路施工和升级的实际进度为铺路累积额度。保级和抢修优先，同一处紧急抢修尽量由一名附近工人完成。
 - `Colony.status(room).workerRoads` 包含当前及上个 300 tick 窗口的道路、普通施工、升级、矿点运输交付与实际往返样本。往返从开始补能到重新在同一目标成功工作，包含等待，只统计位置有改变的行程。`byTarget` 可用于比较同一目标。路段坐标按 `x * 50 + y` 编码。
@@ -127,6 +131,8 @@ node --no-node-snapshot colony/test/private-server.cjs campaign
 node --no-node-snapshot colony/test/private-server.cjs outpost
 node --no-node-snapshot colony/test/private-server.cjs tick-speed
 node --no-node-snapshot colony/test/private-server.cjs worker-road-start
+node --no-node-snapshot colony/test/private-server.cjs construction-peace
+node --no-node-snapshot colony/test/private-server.cjs construction-alert
 node colony/test/compare-worker-roads.cjs /path/to/previous/main.js
 node --no-node-snapshot colony/test/private-server.cjs energy-home
 node --no-node-snapshot colony/test/private-server.cjs energy-young

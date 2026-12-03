@@ -2,6 +2,7 @@ import { Freight, act, amount, free, nearest, approachable } from './logistics.j
 import { Population, canServe } from './population.js';
 import { EnergyFlow } from './energy-flow.js';
 import { WorkerRoads } from './worker-roads.js';
+import { Construction } from './construction.js';
 
 export class RoomEconomy {
     constructor(room, members, policy, memory, controllerAccess) {
@@ -24,6 +25,7 @@ export class RoomEconomy {
         this.freight = new Freight(room, members);
         this.population = new Population(this);
         this.summary = { tick: Game.time, energy: this.energy, controllerAccess };
+        this.construction = new Construction(this);
         if (this.spawns.length && !room.storage && room.controller.level >= 2 && room.controller.level <= 3)
             this.roads = new WorkerRoads(this);
         this.flow = new EnergyFlow(this);
@@ -257,19 +259,15 @@ export class RoomEconomy {
             creep,
             this.sites.filter((s) => s.structureType === STRUCTURE_SPAWN)
         );
-        if (spawnSite) return act(creep, 'build', spawnSite);
+        if (spawnSite && !this.spawns.length) return act(creep, 'build', spawnSite);
         if (this.controllerAccess && ctrl.level === 1 && this.spawns.length)
             return act(creep, 'upgradeController', ctrl);
-        const road = this.roads?.assignedSite(creep);
-        if (road) return act(creep, 'build', road);
-        const site = nearest(
-            creep,
-            this.roads?.enabled && this.residents('worker').length >= 2
-                ? this.sites.filter((s) => s.structureType !== STRUCTURE_ROAD)
-                : this.sites
-        );
+        const site = this.construction.siteFor(creep);
         if (site) return act(creep, 'build', site);
-        const broken = nearest(creep, this.repairTargets());
+        const broken = nearest(
+            creep,
+            this.repairTargets().filter((s) => this.construction.maintain(s))
+        );
         if (broken) return act(creep, 'repair', broken);
         if (this.controllerAccess) return act(creep, 'upgradeController', ctrl);
     }

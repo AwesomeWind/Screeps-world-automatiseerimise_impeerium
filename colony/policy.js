@@ -8,6 +8,7 @@ const defaults = {
     workers: 3,
     defenders: 1,
     buildSites: 3,
+    fortifyEarly: false,
     industry: true,
     trade: true,
     reaction: 'OH',
@@ -21,7 +22,7 @@ const presets = {
     develop: {},
     expand: { remoteLimit: 2, colonyLimit: 1, workers: 4 },
     invade: { raidLimit: 1, defenders: 2, reserveEnergy: 20000 },
-    defense: { defenders: 3, buildSites: 1, industry: false, trade: false }
+    defense: { defenders: 3, buildSites: 1, industry: false, trade: false, fortifyEarly: true }
 };
 const has = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
 const roomName = (name) => typeof name === 'string' && /^[WE]\d+[NS]\d+$/.test(name);

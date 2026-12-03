@@ -207,33 +207,6 @@ export class WorkerRoads {
         ctx.summary.workerRoads.segment = s.segment;
         return s.segment.map((k) => ({ ...point(k), type: STRUCTURE_ROAD }));
     }
-    assignedSite(c) {
-        const { ctx, state: s } = this;
-        if (!this.enabled || !ctx.policy.buildSites || ctx.hostiles.length || ctx.summary.health !== 'stable')
-            return null;
-        const workers = ctx.residents('worker').filter((w) => w.room.name === ctx.room.name);
-        if (workers.length < 2) return null;
-        const sites = ctx.sites.filter((x) => x.structureType === STRUCTURE_ROAD);
-        // Finish one inherited site if it occupies the last construction slot.
-        const site =
-            s.segment.map((k) => sites.find((x) => key(x.pos) === k)).find(Boolean) ||
-            nearest(ctx.spawns[0], sites);
-        if (!site) return null;
-        if (s.committed !== site.id) {
-            if ((s.allowance || 0) < site.progressTotal - site.progress) return null;
-            s.committed = site.id;
-        }
-        if (s.site !== site.id || !workers.some((w) => w.name === s.builder)) {
-            s.builder =
-                nearest(
-                    site,
-                    workers.filter((w) => amount(w) > 0)
-                )?.name || nearest(site, workers)?.name;
-            s.site = site.id;
-        }
-        ctx.summary.workerRoads.builder = s.builder;
-        return s.builder === c.name ? site : null;
-    }
     urgentRepair(creep) {
         if (this.repairs) return this.repairs.get(creep.name);
         const ctx = this.ctx;
