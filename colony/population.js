@@ -122,7 +122,11 @@ export class Population {
                     ? 'emergency_hauler'
                     : req.bodyProfile || profiles[req.role];
             const build = (bodyProfile) =>
-                BodyBuilder.build(req.role, room, { bodyProfile, energyCapacity: capacity });
+                BodyBuilder.build(req.role, room, {
+                    bodyProfile,
+                    energyCapacity: capacity,
+                    workTarget: req.workTarget
+                });
             let kit = build(profile);
             if (profile === 'pioneer_builder') {
                 if (!kit.body.length) kit = build('mobile_builder');
@@ -136,13 +140,17 @@ export class Population {
                             c.ticksToLive <= (kit.body.length + c.body.length) * 3 + 12
                     );
                 if (coreDue) {
-                    summary.spawn = { role: req.role, state: 'waiting_local_replacement', reason: req.reason };
+                    summary.spawn = {
+                        role: req.role,
+                        state: 'waiting_local_replacement',
+                        reason: req.reason
+                    };
                     break;
                 }
             }
             if (!kit.body.length || kit.cost > budget) break;
             const name = [req.role, spawn.id, Game.time].join('-');
-            const { priority, reason, bodyProfile, ...assignment } = req;
+            const { priority, reason, bodyProfile, workTarget, ...assignment } = req;
             const code = spawn.spawnCreep(kit.body, name, { memory: { colony: assignment } });
             summary.spawn = {
                 role: req.role,

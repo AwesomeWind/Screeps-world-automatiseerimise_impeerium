@@ -44,6 +44,9 @@ Colony.boost('worker-name', 'LH') // 给有相应身体部件的 creep 登记 bo
 
 ## 游戏行为
 
+- 本地能量矿按矿旁容器和掉落量判断积压。持续积压且房内有收货需求时，母房按运输往返耗时和实收货量安排额外 hauler；没有 Storage 的房间可向工地附近的工人或周转容器送货。矿工在相邻容器有空间时同 tick 卸货、采能。刷新前仍有明显余量，且近期已确认运输交付、矿旁库存已降下时，才提高采集岗位投入。
+- `Colony.status(room).energyFlow` 中的 `fields` 按矿点列出待运能量、积压状态、刷新前最后两 tick 内的最近读数和最近一次完成的运输。`window` 和 `lastWindow` 分别是当前及上一个连续 300 tick 窗口。`delivered` 按矿点累计已结算的本地运输，`fullTicks` 记录矿旁出现满容器的 tick 数。`stockIn`、`stockOut` 来自涉及 Storage 或 Terminal 的能量转移事件；`netStock` 用两端库存之差计算，也包含市场等其他库存变化。无 Storage、Terminal 的房间要结合实际施工和孵化进度评估。
+
 - 工人根据可见身体部件接管已有 creep。新分工写入 `creep.memory.colony`。关键劳力缺失时，优先使用房间当下能量补产。平时在接班者的孵化和旅行时间被耗尽前提出补员需求。
 - 每个房间分别记录发展阶段、威胁、运输能力以及能源趋势。连续稳定并满足储备要求后才投资外部行动。已有外矿在短期孵化繁忙或库存下降时可以继续，母房缺少基本采运、储备跌破底线或线路遇敌时撤回。
 - 已占领但尚无可用 Spawn 的房间继续接受指定母房支援。库存跌破储备线时，已派出的 pioneer 继续工作。母房采运稳定时仍可补足一人，正常投资预算恢复后可配两人。母房或目标房遇敌、手动停援仍可暂停行动。`Colony.status(房间名)` 的房间摘要含 `bootstrap`，可核对在场和在途工人、控制器降级倒计时及首座 Spawn 工程进度。
@@ -119,6 +122,8 @@ node --no-node-snapshot colony/test/private-server.cjs industry
 node --no-node-snapshot colony/test/private-server.cjs remote
 node --no-node-snapshot colony/test/private-server.cjs campaign
 node --no-node-snapshot colony/test/private-server.cjs outpost
+node --no-node-snapshot colony/test/private-server.cjs energy-home
+node --no-node-snapshot colony/test/private-server.cjs energy-young
 node --no-node-snapshot colony/test/private-server.cjs pioneer-build
 node --no-node-snapshot colony/test/private-server.cjs cpu-local
 node --no-node-snapshot colony/test/private-server.cjs cpu-remote

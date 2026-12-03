@@ -281,6 +281,17 @@ function resolveSpec(role, room, context, capacity) {
         };
     }
 
+    if (profile === 'source_miner') {
+        return {
+            base: [WORK, CARRY, MOVE],
+            steps: [
+                { parts: [WORK], typeLimits: { [WORK]: Math.min(5, context.workTarget || 5) } },
+                { parts: [MOVE], typeLimits: { [MOVE]: 2 } },
+                { parts: [CARRY], typeLimits: { [CARRY]: 2 } }
+            ]
+        };
+    }
+
     if (profile === 'emergency_hauler') {
         return {
             base: [CARRY, MOVE],

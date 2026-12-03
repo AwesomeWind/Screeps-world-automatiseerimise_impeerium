@@ -13,7 +13,8 @@ async function run() {
     await new Promise((resolve) => probe.close(resolve));
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colony-world-'));
     const server = new ScreepsServer({ path: dir, logdir: dir, port });
-    const bundlePath = process.argv[2] === 'pioneer-build' && process.argv[3];
+    const energyTrial = ['energy-home','energy-young'].includes(process.argv[2]);
+    const bundlePath = (process.argv[2] === 'pioneer-build' || energyTrial) && process.argv[3];
     const bundle = fs.readFileSync(bundlePath || path.join(__dirname, '../../build/colony/main.js'), 'utf8');
     const name = 'W1N1';
     console.log('Isolated world:', dir);
@@ -60,6 +61,8 @@ async function run() {
         });
         if (cpuTrial)
             return await require('./private-cpu.cjs')(server, bot, name, process.argv[2] === 'cpu-remote');
+        if (energyTrial)
+            return await require('./private-energy.cjs')(server, bot, name, process.argv[2] === 'energy-home');
         if (['account', 'account-raw'].includes(process.argv[2]))
             return await require('./private-account.cjs')(
                 server,

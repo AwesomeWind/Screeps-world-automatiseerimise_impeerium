@@ -1,5 +1,6 @@
 import { Freight, act, amount, free, nearest, approachable } from './logistics.js';
 import { Population, canServe } from './population.js';
+import { EnergyFlow } from './energy-flow.js';
 
 export class RoomEconomy {
     constructor(room, members, policy, memory, controllerAccess) {
@@ -22,6 +23,7 @@ export class RoomEconomy {
         this.freight = new Freight(room, members);
         this.population = new Population(this);
         this.summary = { tick: Game.time, energy: this.energy, controllerAccess };
+        this.flow = new EnergyFlow(this);
         if (!controllerAccess) this.summary.controllerBlock = 'controller_access_required';
         this.assess();
         if (!this.spawns.length) {
@@ -71,7 +73,8 @@ export class RoomEconomy {
         );
         const carry = carriers.reduce((n, c) => n + c.getActiveBodyparts(CARRY) * 50, 0);
         const haulShort =
-            room.energyAvailable < room.energyCapacityAvailable * 0.5 && backlog > Math.max(200, carry * 3);
+            this.flow.fields.some((f) => f.stats.pressure) ||
+            (room.energyAvailable < room.energyCapacityAvailable * 0.5 && backlog > Math.max(200, carry * 3));
         const last = memory.energySample;
         if (last && last.energy - this.energy > Math.max(500, this.policy.reserveEnergy * 0.1))
             memory.drainUntil = Game.time + 25;
@@ -117,14 +120,35 @@ export class RoomEconomy {
         p.need('hauler', 1, 100, 'restore_delivery');
         if (this.hostiles.length || policy.defenders > 1)
             p.need('guard', policy.defenders, this.hostiles.length ? 98 : 55, 'room_defense');
-        for (const source of this.sources) {
+        for (const field of this.flow.fields) {
+            const { source, stats } = field;
             const old = this.residents('miner').find((c) => !c.memory.colony.source);
             if (old) old.memory.colony.source = source.id;
-            p.need('miner', 1, 85, 'source_income', { source: source.id });
+            const clearsField =
+                stats.lastTrip &&
+                Game.time - stats.lastTrip.tick <= 300 &&
+                !stats.pressure &&
+                field.available < 500;
+            const underMined =
+                stats.beforeRefill &&
+                Game.time - stats.beforeRefill.tick <= 300 &&
+                stats.beforeRefill.energy > source.energyCapacity / 5;
+            const assignment = { source: source.id };
+            if (underMined && clearsField) assignment.bodyProfile = 'source_miner';
+            p.need('miner', 1, 85, 'source_income', assignment);
+            if (assignment.bodyProfile && this.flow.hasTwoMiningPositions(field)) {
+                const assigned = this.residents('miner').filter((c) => c.memory.colony.source === source.id);
+                const work = assigned.reduce((sum, c) => sum + c.getActiveBodyparts(WORK), 0);
+                const gap = Math.ceil(source.energyCapacity / 300 / 2) - work;
+                if (assigned.length === 1 && gap > 0)
+                    p.need('miner', 2, 61, 'unused_source_energy', { ...assignment, workTarget: gap });
+            }
         }
         if (this.controllerAccess || this.sites.length || this.repairTargets().length)
             p.need('worker', Math.max(1, policy.workers), 65, 'construction_and_upgrade');
         p.need('hauler', Math.max(1, this.sources.length), 68, 'carry_capacity');
+        const extras = this.flow.extraHaulers();
+        if (extras) p.need('hauler', Math.max(1, this.sources.length) + extras, 67, 'field_backlog');
         const mineral = this.minerals[0];
         if (
             policy.industry &&
@@ -279,22 +303,41 @@ export class RoomEconomy {
     }
     hauler(creep) {
         const res = Object.keys(creep.store).find((k) => amount(creep, k) > 0);
+        if (!res) delete creep.memory.colony.fieldTrip;
         const urgent = this.fillTarget(creep);
-        if (res === RESOURCE_ENERGY && urgent && this.freight.deliver(creep, urgent, res)) return;
+        if (res === RESOURCE_ENERGY && urgent && this.flow.deliver(creep, urgent)) return;
         if (!res && urgent) {
+            // An adjacent warehouse can refill the spawn immediately. Otherwise drain field supply.
             const from = nearest(creep, this.supplies(RESOURCE_ENERGY));
+            if ((!from || this.flow.nearField(from, 2)) && this.flow.collect(creep)) return;
             if (from && this.freight.collect(creep, from, RESOURCE_ENERGY)) return;
+        }
+        if (res === RESOURCE_ENERGY && creep.memory.colony.fieldTrip) {
+            const sink =
+                this.stock.find((s) => this.freight.space(s, res) > 0 && approachable(creep, s)) ||
+                this.flow.workSink(creep);
+            if (this.flow.deliver(creep, sink)) return;
+            // Wait for demand instead of putting cargo back into the source container.
+            if (!this.stock.length) return;
         }
         if (this.freight.industrialJob(creep)) return;
         if (res) {
             const dest =
                 this.stock.find((s) => approachable(creep, s) && this.freight.space(s, res) > 0) ||
-                nearest(
-                    creep,
-                    this.bins.filter((s) => this.freight.space(s, res) > 0)
-                );
+                (res === RESOURCE_ENERGY
+                    ? this.flow.workSink(creep)
+                    : nearest(
+                          creep,
+                          this.bins.filter((s) => this.freight.space(s, res) > 0)
+                      ));
             if (dest) this.freight.deliver(creep, dest, res);
         } else {
+            if (
+                (this.stock.some((s) => this.freight.space(s, RESOURCE_ENERGY) > 0) ||
+                    this.flow.workSink(creep)) &&
+                this.flow.collect(creep)
+            )
+                return;
             const source = nearest(
                 creep,
                 [...this.loose, ...this.bins].filter((s) => {
@@ -355,12 +398,21 @@ export class RoomEconomy {
             return;
         }
         if (amount(creep, res) > 0 && free(creep, res) < creep.getActiveBodyparts(WORK) * (mineral ? 1 : 2)) {
+            const nearby = this.bins.filter((b) => b.pos.getRangeTo(source) <= 2);
             const bin = nearest(
                 creep,
-                this.bins.filter((b) => b.pos.getRangeTo(source) <= 2 && this.freight.space(b, res) > 0)
+                nearby.filter((b) => this.freight.space(b, res) > 0)
             );
+            if (!mineral && !bin && nearby.length) return;
             if (bin) this.freight.deliver(creep, bin, res);
             else creep.drop(res);
+            if (
+                !mineral &&
+                source.energy > 0 &&
+                creep.pos.getRangeTo(source) <= 1 &&
+                (!bin || (creep.memory.colony.task?.result === OK && creep.pos.getRangeTo(bin) <= 1))
+            )
+                creep.harvest(source);
         } else if (!mineral || !extractor.cooldown) act(creep, 'harvest', source);
     }
     guard(creep, enemy) {

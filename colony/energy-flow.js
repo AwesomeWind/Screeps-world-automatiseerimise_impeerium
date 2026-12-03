@@ -1,0 +1,229 @@
+import { amount, free, approachable, nearest } from './logistics.js';
+
+// All observations belong to one room. The completed window remains available through Colony.status().
+export class EnergyFlow {
+    constructor(ctx) {
+        this.ctx = ctx;
+        const state = (ctx.memory.energyFlow ||= { sources: {} });
+        this.state = state;
+        this.fields = ctx.sources.map((source) => ({
+            source,
+            bins: [],
+            drops: [],
+            stats: (state.sources[source.id] ||= {})
+        }));
+        this.depots = [];
+        for (const bin of ctx.bins) {
+            const field = this.nearField(bin, 2);
+            if (field) field.bins.push(bin);
+            else if (!ctx.minerals.some((m) => bin.pos.getRangeTo(m) <= 2)) this.depots.push(bin);
+        }
+        for (const drop of ctx.loose) {
+            if (drop.resourceType === RESOURCE_ENERGY) this.nearField(drop, 2)?.drops.push(drop);
+        }
+        const consecutive = state.tick === Game.time - 1;
+        if (!consecutive || !state.window || Game.time - state.window.start > 300) {
+            state.window = this.window();
+        }
+        if (consecutive) this.settle();
+        for (const field of this.fields) {
+            const { source, bins, drops, stats } = field;
+            field.available =
+                bins.reduce((n, b) => n + amount(b), 0) + drops.reduce((n, d) => n + d.amount, 0);
+            const high = bins.some((b) => amount(b) >= 1500) || drops.some((d) => d.amount >= 500);
+            stats.highTicks = high ? (consecutive ? stats.highTicks || 0 : 0) + 1 : 0;
+            if (!consecutive || field.available < 500) stats.pressure = false;
+            if (stats.highTicks >= 25) stats.pressure = true;
+            if (source.ticksToRegeneration > 0 && source.ticksToRegeneration <= 2) {
+                stats.beforeRefill = {
+                    tick: Game.time,
+                    energy: source.energy,
+                    ticksLeft: source.ticksToRegeneration
+                };
+            }
+            if (consecutive && bins.some((b) => free(b, RESOURCE_ENERGY) === 0)) {
+                const id = source.id;
+                state.window.fullTicks[id] = (state.window.fullTicks[id] || 0) + 1;
+            }
+        }
+        state.tick = Game.time;
+        state.window.netStock = ctx.energy - state.window.openingStock;
+        if (Game.time - state.window.start === 300) {
+            state.lastWindow = { ...state.window, end: Game.time };
+            state.window = this.window();
+        }
+        ctx.summary.energyFlow = {
+            fields: this.fields.map((f) => ({
+                id: f.source.id,
+                waiting: f.available,
+                pressure: !!f.stats.pressure,
+                beforeRefill: f.stats.beforeRefill,
+                lastTrip: f.stats.lastTrip
+            })),
+            window: state.window,
+            lastWindow: state.lastWindow
+        };
+    }
+    window() {
+        return {
+            start: Game.time,
+            openingStock: this.ctx.energy,
+            netStock: 0,
+            stockIn: 0,
+            stockOut: 0,
+            delivered: {},
+            fullTicks: {}
+        };
+    }
+    nearField(obj, range) {
+        return this.fields.find((f) => obj.pos.getRangeTo(f.source) <= range);
+    }
+    hasTwoMiningPositions(field) {
+        const { source, bins, stats } = field;
+        if (stats.seatsChecked != null && Game.time - stats.seatsChecked < 100) return stats.twoSeats;
+        const room = this.ctx.room,
+            terrain = room.getTerrain();
+        let seats = 0;
+        for (let x = source.pos.x - 1; x <= source.pos.x + 1; x++) {
+            for (let y = source.pos.y - 1; y <= source.pos.y + 1; y++) {
+                if (
+                    x <= 0 ||
+                    y <= 0 ||
+                    x >= 49 ||
+                    y >= 49 ||
+                    (x === source.pos.x && y === source.pos.y) ||
+                    terrain.get(x, y) & TERRAIN_MASK_WALL
+                )
+                    continue;
+                if (
+                    bins.length &&
+                    !bins.some((b) => Math.max(Math.abs(x - b.pos.x), Math.abs(y - b.pos.y)) <= 1)
+                )
+                    continue;
+                const blocked = room
+                    .lookForAt(LOOK_STRUCTURES, x, y)
+                    .some(
+                        (s) =>
+                            ![STRUCTURE_CONTAINER, STRUCTURE_ROAD].includes(s.structureType) &&
+                            !(s.structureType === STRUCTURE_RAMPART && (s.my || s.isPublic))
+                    );
+                if (!blocked) seats++;
+            }
+        }
+        stats.seatsChecked = Game.time;
+        stats.twoSeats = seats >= 2;
+        return stats.twoSeats;
+    }
+    settle() {
+        const { room, stock } = this.ctx;
+        if (!room.getEventLog) return;
+        const w = this.state.window;
+        for (const e of room.getEventLog()) {
+            if (e.event !== EVENT_TRANSFER || e.data.resourceType !== RESOURCE_ENERGY) continue;
+            const { targetId, amount: quantity } = e.data;
+            const fromStock = stock.some((s) => s.id === e.objectId);
+            const intoStock = stock.some((s) => s.id === targetId);
+            if (intoStock && !fromStock) w.stockIn += quantity;
+            if (fromStock && !intoStock) w.stockOut += quantity;
+            const carrier = Game.getObjectById(e.objectId);
+            const memory = carrier?.body && carrier.memory?.colony;
+            const trip = memory?.fieldTrip;
+            if (!trip || trip.deliverAt !== Game.time - 1 || trip.to !== targetId) continue;
+            const stats = this.state.sources[trip.source];
+            if (!stats) continue;
+            const n = Math.min(quantity, trip.remaining);
+            w.delivered[trip.source] = (w.delivered[trip.source] || 0) + n;
+            trip.remaining -= n;
+            trip.delivered = (trip.delivered || 0) + n;
+            if (!trip.remaining || !amount(carrier)) {
+                stats.lastTrip = { tick: Game.time, energy: trip.delivered, ticks: Game.time - trip.start };
+                delete memory.fieldTrip;
+            }
+        }
+    }
+    workSink(creep) {
+        const { ctx } = this;
+        const sites = [...ctx.spawns, ...ctx.sites, ctx.room.controller];
+        const workers = ctx
+            .residents('worker')
+            .filter(
+                (c) =>
+                    !this.nearField(c, 3) &&
+                    sites.some((s) => c.pos.getRangeTo(s) <= 3) &&
+                    ctx.freight.space(c, RESOURCE_ENERGY) >= 25
+            );
+        return (
+            nearest(creep, workers) ||
+            nearest(
+                creep,
+                this.depots.filter(
+                    (b) =>
+                        ctx.freight.space(b, RESOURCE_ENERGY) > 0 &&
+                        sites.some((s) => b.pos.getRangeTo(s) <= 6)
+                )
+            )
+        );
+    }
+    collect(creep) {
+        const { ctx } = this;
+        let best,
+            selected,
+            score = 0;
+        for (const f of this.fields) {
+            for (const obj of [...f.bins, ...f.drops]) {
+                if (!approachable(creep, obj)) continue;
+                const supply = ctx.freight.supply(obj, RESOURCE_ENERGY);
+                const value =
+                    (Math.min(free(creep, RESOURCE_ENERGY), supply) * (f.stats.pressure ? 2 : 1)) /
+                    (1 + creep.pos.getRangeTo(obj));
+                if (value > score) {
+                    score = value;
+                    best = obj;
+                    selected = f;
+                }
+            }
+        }
+        if (!best || !ctx.freight.collect(creep, best, RESOURCE_ENERGY)) return false;
+        const mem = creep.memory.colony;
+        if (mem.fieldTarget !== selected.source.id) {
+            mem.fieldTarget = selected.source.id;
+            mem.fieldDepart = Game.time;
+        }
+        if (mem.task.result === OK) {
+            mem.fieldTrip = {
+                source: selected.source.id,
+                start: mem.fieldDepart,
+                remaining: Math.min(free(creep, RESOURCE_ENERGY), best.amount ?? amount(best))
+            };
+            delete mem.fieldTarget;
+            delete mem.fieldDepart;
+        }
+        return true;
+    }
+    deliver(creep, target) {
+        if (!target || !this.ctx.freight.deliver(creep, target, RESOURCE_ENERGY)) return false;
+        const m = creep.memory.colony;
+        if (m.fieldTrip && m.task.result === OK)
+            Object.assign(m.fieldTrip, { deliverAt: Game.time, to: target.id });
+        return true;
+    }
+    extraHaulers() {
+        const { ctx } = this;
+        if (!this.fields.some((f) => f.stats.pressure)) return 0;
+        const sink =
+            ctx.stock.some((s) => free(s, RESOURCE_ENERGY) > 0) ||
+            ctx.room.energyAvailable < ctx.room.energyCapacityAvailable ||
+            ctx.residents('hauler').some((c) => this.workSink(c));
+        if (!sink) return 0;
+        return this.fields.reduce((n, f) => {
+            if (!f.stats.pressure) return n;
+            const trip = f.stats.lastTrip;
+            const rate = (f.source.energyCapacity || 3000) / 300;
+            const count =
+                trip && Game.time - trip.tick < 300 && trip.energy > 0
+                    ? Math.ceil((rate * trip.ticks) / trip.energy) - 1
+                    : 1;
+            return n + Math.max(1, Math.min(2, count));
+        }, 0);
+    }
+}
