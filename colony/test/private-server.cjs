@@ -27,7 +27,8 @@ async function run() {
     const bundlePath = replica ? process.argv[4] :
         (['bootstrap','pioneer-build','peaceful-upkeep'].includes(process.argv[2]) || energyTrial || roadTrial || progressionTrial || stressTrial) && process.argv[3];
     const bundle = fs.readFileSync(bundlePath || path.join(__dirname, '../../build/colony/main.js'), 'utf8');
-    const name = 'W1N1';
+    const portalWorld = ['portal-source','portal-target'].includes(process.argv[2]);
+    const name = process.argv[2] === 'portal-target' ? 'W2N2' : 'W1N1';
     console.log('Isolated world:', dir);
     try {
         await server.world.reset();
@@ -67,10 +68,10 @@ async function run() {
             room: name,
             x: 25,
             y: 25,
-            ...(cpuTrial || progressionTrial || stressTrial ? { cpu: 20 } : {}),
+            ...(cpuTrial || progressionTrial || stressTrial || portalWorld ? { cpu: 20 } : {}),
             // Local driver names its shard after the host. Model the designated account authority
             // for this fixture; the bot module and market settlement engine run unchanged.
-            modules: roadTrial ? {
+            modules: portalWorld ? require('./private-portal-world.cjs').modules(bundle,process.argv[2]) : roadTrial ? {
                 main: 'const bot=require("colony");exports.loop=()=>Memory.roadProbe ? ('+
                     require('./private-worker-roads.cjs').probe.toString()+')() : bot.loop();',colony:bundle
             } : ['account', 'account-raw'].includes(process.argv[2])
@@ -80,6 +81,7 @@ async function run() {
                   }
                 : { main: bundle }
         });
+        if (portalWorld) return await require('./private-portal-world.cjs').run(server,bot,name,process.argv[2]);
         if (stressTrial) return await require('./private-stress.cjs')(server, bot, name, terrain, process.argv[2].slice(7));
         if(progressionTrial)return await require('./private-progression.cjs')(server,bot,name,process.argv[2].slice(9));
         if (cpuTrial)

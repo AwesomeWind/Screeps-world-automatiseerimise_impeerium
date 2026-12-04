@@ -94,6 +94,23 @@ GCL 按账户计算。多分片各自在 `InterShardMemory` 的 JSON 字段 `col
 
 首次在官方持久世界安装时，从官方账户房间接口 `/api/user/rooms?id=<userId>` 读取完整 `shards` 对象，并在首个活跃分片设置 `Memory.colony.initialShardRooms` 为该对象（包含空分片）。停用 CPU 的旧分片也可能持有房间；此清单只为尚未发布过 Bot 报告的停用分片提供初始值。有过报告的分片优先使用其实际持有数及未完成申请。新启用的分片从已有运行分片发现清单。若全部活跃分片均无清单，控制台报告 `initial_census_required`。完全单机、没有分片接口的私服采用本地 GCL 统计。
 
+### 经 Portal 建立第一座跨分片殖民地
+
+在母房分片的控制台调用 `Colony.startCrossShard(home, destinationShard, targetRoom[, portalRoom])`，返回本次任务 ID。重复相同请求会返回已有 ID。母房所在分片同时支持一项明确指定目标的直达远征。可选的 `portalRoom` 用于指定已知的入口房间。省略时先选择可见的匹配入口，再派侦察兵检查母房所在扇区的四个高速公路交叉房。选门考虑本侧路程、落点到目标的距离及剩余寿命。
+
+目标分片需要已有 CPU 配额并运行同一版 Bot。GCL 名册可由源分片提供。这个命令授权一次跨分片任务，普通邻房殖民继续使用 `colonyLimit`。孵化受母房经济、敌情和 CPU 预算约束。跨分片任务不会自动调整账号 CPU 配额或购买访问权限。
+
+```js
+// 将这些变量换成实际选定的房间和分片。
+const id = Colony.startCrossShard(homeRoom, destinationShard, targetRoom, portalRoom)
+Colony.crossShard()                  // 母房看 order.phase、gate 和 tickets；目标分片看 inbound
+Colony.cancelCrossShard(id)          // 在源分片撤回该任务，接收端看到撤回后停止执行
+```
+
+侦察兵先行。目标分片按源分片公布的 creep 名单恢复角色，即使尚无自有房也能派工。目标房需要有控制器和能源矿，且占领、预定、敌情及访问权限检查通过。目标分片用共享 GCL 账本申请名额；母房收到本轮回执后派出 claimer。实际占领后最多维持两名跨分片 pioneer，由目标房按普通工人调度建造 Spawn。首座 Spawn 可用后母房结束远征，当地接手补员。
+
+控制台可能显示 `awaiting_destination`（等待对端回执）、`no_gcl`、`controller_access_required`、`needs_claim_capacity`、`claimer_route_too_long`、`sponsor_paused` 或 `target_threat`。目标分片失联时保留已确认抵达的名单，恢复通讯后重新核对。撤回无法逆转已经结算的占领或孵化。当前实现需要直达目标分片的入口；经第三分片中转和全世界范围搜索 Portal 尚未实现。
+
 ## 账户道具
 
 `Colony.account()` 只读返回 Pixel、CPU Unlock、Access Key 的账户库存、credits、扣除资金底线及待执行买单预留后的可动用余额。查看 `quotes` 的 bid/ask、最优档可成交量 available 和请求批量 lot 在订单簿中可成交的 quantity、credits、average。报价通常每 50 tick 在 CPU 预算允许时刷新，quotedAt 是管理分片的 tick。assessment 记录各道具的策略判断，shards 给出各分片带时间戳的 CPU 回桶预测与权限状态，pending 和 last 展示执行及核对结果。

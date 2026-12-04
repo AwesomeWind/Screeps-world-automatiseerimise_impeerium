@@ -10,6 +10,7 @@ import { ShardChannel } from './shard-channel.js';
 import { AccountResources } from './account.js';
 import { MarketPricing } from './pricing.js';
 import { accountItems } from './account-policy.js';
+import { PortalExpedition } from './portal.js';
 
 export function loop() {
     const state = colonyMemory();
@@ -33,8 +34,20 @@ export function loop() {
     };
     const rooms = Object.values(Game.rooms).filter((room) => room.controller?.my);
     const names = rooms.map((room) => room.name);
+    const channel = typeof InterShardMemory === 'undefined' ? null : new ShardChannel(InterShardMemory);
+    const claims = cpu.measure('claims', () => new ClaimLedger(state, new Set(names), channel));
+    const portal = new PortalExpedition(state, channel);
+    global.Colony.crossShard = () => portal.status();
+    global.Colony.startCrossShard = (...args) => portal.start(...args);
+    global.Colony.cancelCrossShard = (id) => {
+        portal.cancel(id);
+        portal.publish();
+        return portal.status().last;
+    };
+    portal.receive(claims);
     const groups = new Map(names.map((name) => [name, []]));
     for (const creep of Object.values(Game.creeps)) {
+        if (portal.arrivals.has(creep.name) || creep.memory.colony?.portalArrival) continue;
         const assignment = adopt(creep, names);
         if (assignment) groups.get(assignment.home)?.push(creep);
     }
@@ -54,11 +67,9 @@ export function loop() {
             room.name
         )
     );
-    const channel = typeof InterShardMemory === 'undefined' ? null : new ShardChannel(InterShardMemory);
     const account = new AccountResources(state, cpu, channel, contexts);
     global.Colony.configureAccount = (patch) => account.configure(patch);
     global.Colony.resolveAccount = (id) => account.resolve(id);
-    const claims = cpu.measure('claims', () => new ClaimLedger(state, new Set(names), channel));
     const expeditions = cpu.measure('expeditions', () => new Expeditions(state, contexts, claims, cpu));
     const production = new Production(state, contexts);
     const pricing = new MarketPricing(state, production, contexts, account);
@@ -74,10 +85,12 @@ export function loop() {
         if (ctx.links) cpu.measure('links', () => ctx.links.run(), ctx.room.name);
         cpu.measure('population', () => ctx.planPopulation(), ctx.room.name);
         cpu.measure('expeditions', () => expeditions.plan(ctx), ctx.room.name);
+        portal.plan(ctx, cpu);
         cpu.measure('population', () => ctx.population.spawn(), ctx.room.name);
     }
     cpu.measure('claims', () => claims.finish(state.operations));
     state.claimStatus = claims.status();
+    portal.publish();
     const boostTargets = new Set();
     for (const ctx of contexts) {
         if (cpu.optional(ctx.policy))
@@ -91,7 +104,8 @@ export function loop() {
             () => {
                 for (const creep of ctx.members) {
                     if (creep.spawning || boostTargets.has(creep.name)) continue;
-                    if (creep.memory.colony.operation) expeditions.run(creep, ctx);
+                    if (creep.memory.colony.portalMission) portal.outbound(creep);
+                    else if (creep.memory.colony.operation) expeditions.run(creep, ctx);
                     else ctx.runResident(creep);
                 }
                 ctx.upkeep?.finish();

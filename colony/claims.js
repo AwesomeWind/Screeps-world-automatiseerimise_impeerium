@@ -39,6 +39,7 @@ export class ClaimLedger {
         this.peers = {};
         this.voters = [];
         this.requested = false;
+        this.portalClaim = null;
         this.reason = 'available';
         this.name = Game.shard?.name;
         const limits = Game.cpu.shardLimits || {};
@@ -95,14 +96,16 @@ export class ClaimLedger {
     publish() {
         if (!this.local) return;
         try {
+            const latest = this.channel.getLocal();
+            if (latest !== this.lastRaw) this.document = unpack(latest).document;
             if (Date.now() - this.local.seenAt >= 30000) this.local.seenAt = Date.now();
             this.document[FIELD] = this.local;
             const raw = JSON.stringify(this.document);
             if (raw.length > 100000) throw Error('record_too_large');
-            if (raw !== this.lastRaw) {
+            if (raw !== latest) {
                 this.channel.setLocal(raw);
-                this.lastRaw = raw;
             }
+            this.lastRaw = raw;
         } catch {
             this.error = 'intershard_unwritable';
         }
@@ -143,7 +146,7 @@ export class ClaimLedger {
         this.pending = Object.values(operations)
             .filter((o) => o.kind === 'colony' && o.status === 'active' && !this.owned.has(o.target))
             .map((o) => o.id)
-            .sort();
+            .concat(this.portalClaim ? [this.portalClaim.id] : []).sort();
         if (!this.local) return;
         this.local.pending = this.pending;
         if (!this.requested || (this.local.request?.held && !this.local.pending.length))
@@ -156,8 +159,11 @@ export class ClaimLedger {
         }
         this.publish();
     }
+    peerPending() {
+        return Object.values(this.peers).reduce((sum, p) => sum + p.pending.length, 0);
+    }
     status() {
-        const otherPending = Object.values(this.peers).reduce((sum, p) => sum + p.pending.length, 0);
+        const otherPending = this.peerPending();
         const free = this.error
             ? null
             : Math.max(

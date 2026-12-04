@@ -117,12 +117,13 @@ export class Expeditions {
             const others = Object.values(operations).filter(
                 (o) => o.home !== home && o.kind === 'colony' && o.status === 'active'
             );
-            const otherClaims = others.filter((o) => !this.owned.has(o.target)).length;
+            const otherClaims = others.filter((o) => !this.owned.has(o.target)).length +
+                Number(!!this.claims.portalClaim) + this.claims.peerPending();
             const newClaims =
                 !funded || !ctx.controllerAccess || ctx.room.energyCapacityAvailable < 650
                     ? []
                     : safe
-                          .filter((n) => permitted(n) && !occupied(n, 'colony') && !occupied(n, 'remote'))
+                          .filter((n) => n!==this.claims.portalClaim?.target && permitted(n) && !occupied(n, 'colony') && !occupied(n, 'remote'))
                           .slice(
                               0,
                               Math.max(

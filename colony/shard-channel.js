@@ -1,4 +1,4 @@
-// Both protocols must see the last local write, including writes made earlier in this tick.
+// Shard protocols share a document and must see writes made earlier in the same tick.
 export class ShardChannel {
     constructor(api) {
         this.api = api;
