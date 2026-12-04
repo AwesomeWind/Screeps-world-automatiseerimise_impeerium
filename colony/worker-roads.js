@@ -121,6 +121,39 @@ export class WorkerRoads {
             hub = ctx.spawns[0].pos;
         for (const k of Object.keys(s.heat)) if (Game.time - s.heat[k].last > 600) delete s.heat[k];
         s.segment = s.segment.filter((k) => !paved.has(k) && canPlace(point(k)));
+        const hasSite = ctx.sites.some(
+            (site) => site.structureType === STRUCTURE_ROAD && s.segment.includes(key(site.pos))
+        );
+        if (
+            !hasSite &&
+            !s.segment.includes(s.freightTile) &&
+            this.enabled &&
+            !ctx.hostiles.length &&
+            (s.freightCredit ?? 1500) >= 1500 &&
+            s.allowance >= 1500
+        ) {
+            let best,
+                bestScore = 0;
+            for (const [k, traffic] of Object.entries(ctx.memory.traffic || {})) {
+                if (!(traffic.haulerSavings >= 12) || Game.time - traffic.usefulSince >= 300) continue;
+                const cell = Number(k),
+                    pos = point(cell);
+                if (paved.has(cell) || !canPlace(pos)) continue;
+                // A paver can build at range three and refill next to a depot at range one.
+                const supplyDistance = Math.min(...ctx.sources.map((src) => range(src.pos, pos)));
+                const score = traffic.haulerSavings / Math.max(1, supplyDistance - 3);
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = cell;
+                }
+            }
+            if (best != null) {
+                s.freightTile = best;
+                s.segment = [s.freightTile];
+                s.started = true;
+            }
+        }
+        if (!s.segment.includes(s.freightTile)) delete s.freightTile;
         const starter = !s.started && !s.committed;
         if (!s.segment.length && this.enabled && !ctx.hostiles.length && (s.allowance >= 300 || starter)) {
             const jobs = ctx.sites.filter((j) => j.structureType !== STRUCTURE_ROAD);

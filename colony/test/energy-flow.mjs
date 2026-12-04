@@ -59,6 +59,12 @@ for (let t = 0; t < 35; t++) {
 }
 economy.planPopulation();
 assert.ok(economy.population.queue.some((x) => x.role === 'hauler' && x.reason === 'field_backlog'));
+const stats = economy.flow.fields[0].stats;
+stats.lastTrip = { tick: Game.time, ticks: 60, energy: 100 };
+stats.swampDelay = Game.time;
+assert.equal(economy.flow.extraHaulers(), 4, 'size temporary transport for a slow, backed-up swamp route');
+delete stats.lastTrip;
+delete stats.swampDelay;
 // Do not shuttle from a work depot back into the source bin.
 carrier.store.energy = 0;
 field.store.energy = 0;

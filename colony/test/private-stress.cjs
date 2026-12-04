@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { performance } = require('node:perf_hooks');
 const { TerrainMatrix } = require('screeps-server-mockup');
 
-const terrainCases = ['near', 'far', 'swamp', 'swamp-road', 'pass'];
+const terrainCases = ['near', 'far', 'swamp', 'swamp-road', 'swamp-east', 'pass'];
 const siegeCases = ['tower-full', 'tower-empty', 'shield-control'];
 const recoveryCases = ['last-miner', 'last-worker', 'miner-headroom'];
 
@@ -10,12 +10,13 @@ async function setTerrain(server, room, terrain, mode) {
     if (mode === 'near') return;
     await server.common.storage.db['rooms.objects'].update(
         { room, type: 'source' },
-        { $set: { x: 9, y: 24 } }
+        { $set: mode === 'swamp-east' ? { x: 41, y: 34 } : { x: 9, y: 24 } }
     );
     for (let y = 1; y < 49; y++) {
         if (mode === 'swamp' || mode === 'swamp-road') {
             for (let x = 11; x <= 21; x++) terrain.set(x, y, 'swamp');
         }
+        if (mode === 'swamp-east') for (let x = 30; x <= 37; x++) terrain.set(x, y, 'swamp');
         if (mode === 'pass' && y !== 10) terrain.set(13, y, 'wall');
     }
     await server.world.setTerrain(room, terrain);
@@ -158,7 +159,8 @@ module.exports = async function stress(server, bot, room, terrain, mode) {
     if (terrainCases.includes(mode)) await setTerrain(server, room, terrain, mode);
     const { db, env } = server.common.storage;
     const C = server.common.configManager.config.common.constants;
-    const ticks = siege ? 240 : recovery ? 600 : 2500;
+    const ticks = siege ? 240 : recovery ? 600 : Number(process.env.TERRAIN_TICKS || 2500);
+    assert.ok(Number.isSafeInteger(ticks) && ticks > 0);
     const result = {
         mode,
         ticks,
@@ -166,6 +168,7 @@ module.exports = async function stress(server, bot, room, terrain, mode) {
         harvest: 0,
         spawnDelivery: 0,
         build: 0,
+        roadEnergy: 0,
         upgrade: 0,
         firstLifeHarvest: 0,
         lowestSpawnHits: 5000,
@@ -230,7 +233,11 @@ module.exports = async function stress(server, bot, room, terrain, mode) {
                 }
                 if (e.data.targetId === tower?._id) marks.towerDelivery ??= tick;
             }
-            if (e.event === C.EVENT_BUILD) result.build += e.data.amount;
+            if (e.event === C.EVENT_BUILD) {
+                result.build += e.data.amount;
+                // All builders in these fixtures are unboosted; one build progress costs one energy.
+                if (e.data.structureType === 'road') result.roadEnergy += e.data.amount;
+            }
             if (e.event === C.EVENT_UPGRADE_CONTROLLER) {
                 result.upgrade += e.data.amount;
                 marks.firstUpgrade ??= tick;
@@ -245,6 +252,26 @@ module.exports = async function stress(server, bot, room, terrain, mode) {
                 );
                 assert.deepEqual(errors, []);
             }
+        }
+        if (terrainCases.includes(mode) && !marks.firstRoad && objects.some((o) => o.type === 'road'))
+            marks.firstRoad = tick;
+        if (mode === 'swamp' && process.env.ROAD_DIAGNOSTICS && tick % 300 === 0) {
+            const rm = JSON.parse(await bot.memory).colony.rooms[room];
+            console.log(
+                JSON.stringify({
+                    tick,
+                    role: rm.summary.health,
+                    sites: objects
+                        .filter((o) => o.type === 'constructionSite')
+                        .map((o) => [o.structureType, o.progress]),
+                    allowance: rm.workerRoads?.allowance,
+                    segment: rm.workerRoads?.segment,
+                    savings: Object.values(rm.traffic || {})
+                        .map((t) => t.haulerSavings || 0)
+                        .sort((a, b) => b - a)
+                        .slice(0, 3)
+                })
+            );
         }
         if (tick === ticks) {
             result.end = {

@@ -149,6 +149,29 @@ function design(ctx, occupied) {
     return { cells, labAccess: labs.lanes };
 }
 
+function recordSwampHaul(ctx, step, key, saved, entry) {
+    entry.haulerSavings = Math.min(300, (entry.haulerSavings || 0) + saved);
+    if (!step.source || !step.cargo || !ctx.spawns.length) return;
+    const field = ctx.flow.fields.find((f) => f.source.id === step.source);
+    if (!field) return;
+    ctx.pavedTraffic ||= new Set(
+        ctx.structures.filter((s) => s.structureType === STRUCTURE_ROAD).map((s) => tile(s.pos.x, s.pos.y))
+    );
+    if (!ctx.pavedTraffic.has(key)) {
+        field.stats.swampDelay = Game.time;
+        return;
+    }
+    const budget = ctx.roads?.state;
+    if (!(budget?.freightCredit < 1500)) return;
+    // Value time saved on a completed crossing at the observed energy carried per round-trip tick.
+    const trip = Math.max(
+        1,
+        field.stats.lastTrip?.ticks || 0,
+        2 * field.source.pos.getRangeTo(ctx.spawns[0])
+    );
+    budget.freightCredit = Math.min(1500, budget.freightCredit + (saved * step.cargo) / trip);
+}
+
 // Only consecutive observed positions establish a traversal. Use the load before moving.
 function recordRoadBenefit(ctx, creep, key, load, traffic) {
     const m = creep.memory.colony,
@@ -161,13 +184,17 @@ function recordRoadBenefit(ctx, creep, key, load, traffic) {
         Math.max(Math.abs(Math.floor(prev.key / 50) - x), Math.abs((prev.key % 50) - y)) === 1
     ) {
         const factor = ctx.room.getTerrain().get(x, y) & TERRAIN_MASK_SWAMP ? 10 : 2;
-        if (Math.ceil((prev.weight * factor) / prev.power) > Math.ceil(prev.weight / prev.power)) {
+        const saved = Math.ceil((prev.weight * factor) / prev.power) - Math.ceil(prev.weight / prev.power);
+        if (saved > 0) {
             const e = (traffic[key] ||= { visits: 0 });
             if (e.usefulSince == null || Game.time - e.usefulSince >= 300) {
                 e.usefulSince = Game.time;
                 e.usefulVisits = 0;
+                delete e.haulerSavings;
             }
             e.usefulVisits = Math.min(8, e.usefulVisits + 1);
+            if (ctx.construction.young && factor === 10 && m.role === 'hauler' && !m.operation)
+                recordSwampHaul(ctx, prev, key, saved, e);
             e.last = Game.time;
         }
     }
@@ -179,6 +206,10 @@ function recordRoadBenefit(ctx, creep, key, load, traffic) {
     const weight =
         Math.ceil(load / 50) + creep.body.filter((p) => p.type !== MOVE && p.type !== CARRY).length;
     m.loadedStep = { key, room: ctx.room.name, tick: Game.time, power: 2 * move, weight };
+    if (ctx.construction.young && m.role === 'hauler') {
+        m.loadedStep.cargo = creep.store[RESOURCE_ENERGY] || 0;
+        m.loadedStep.source = m.fieldTrip?.source || m.fieldTarget;
+    }
 }
 function recordTraffic(ctx) {
     const traffic = (ctx.memory.traffic ||= {});
@@ -189,7 +220,8 @@ function recordTraffic(ctx) {
         const key = tile(x, y),
             mem = creep.memory.colony;
         const load = creep.store.getUsedCapacity();
-        if (!ctx.construction.young) recordRoadBenefit(ctx, creep, key, load, traffic);
+        if (!ctx.construction.young || (mem.role === 'hauler' && !mem.operation))
+            recordRoadBenefit(ctx, creep, key, load, traffic);
         if (!load) continue;
         if (mem.lastTile === key && mem.lastRoom === ctx.room.name) continue;
         mem.lastTile = key;

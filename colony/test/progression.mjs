@@ -90,6 +90,17 @@ ctx = context();
 new Production({ boosts: {} }, [ctx]).plan(ctx);
 assert.equal(memory.labBatch.product, 'UO');
 assert.equal(memory.labBatch.target, 10);
+warehouse.store.UO = 10;
+memory.labBatch.target = 200;
+ctx = context();
+new Production({ boosts: {} }, [ctx]).plan(ctx);
+assert.equal(ctx.summary.industry.labProduct, 'UHO2');
+// The reagents are still available while a hauler is moving them between labs.
+warehouse.store.UO = 0;
+units.find((c) => c.memory.colony.role === 'hauler').store.UO = 10;
+ctx = context();
+new Production({ boosts: {} }, [ctx]).plan(ctx);
+assert.equal(ctx.summary.industry.labProduct, 'UHO2', 'do not switch back to a precursor during transit');
 policy.stockTarget = 980;
 ctx = context();
 new Production({ boosts: {} }, [ctx]).plan(ctx);

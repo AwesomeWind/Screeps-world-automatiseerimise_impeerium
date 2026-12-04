@@ -25,7 +25,7 @@ async function run() {
     const progressionTrial=process.argv[2]?.startsWith('progress-');
     const stressTrial = process.argv[2]?.startsWith('stress-');
     const bundlePath = replica ? process.argv[4] :
-        (['bootstrap','pioneer-build','peaceful-upkeep'].includes(process.argv[2]) || energyTrial || roadTrial || progressionTrial) && process.argv[3];
+        (['bootstrap','pioneer-build','peaceful-upkeep'].includes(process.argv[2]) || energyTrial || roadTrial || progressionTrial || stressTrial) && process.argv[3];
     const bundle = fs.readFileSync(bundlePath || path.join(__dirname, '../../build/colony/main.js'), 'utf8');
     const name = 'W1N1';
     console.log('Isolated world:', dir);

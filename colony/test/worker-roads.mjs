@@ -76,3 +76,43 @@ m.workerTrip = { job: 'ctrl', start: Game.time - 16, moved: true, refilled: true
 ctx.roads.settle({ event: 9, objectId: workers[0].id, data: { amount: 3 } });
 assert.deepEqual(ctx.roads.state.window.byTarget.ctrl, { kind: 'controller', count: 1, ticks: 15 });
 console.log('PASS shared worker approach, single road builder and controller rescue');
+mem.workerRoads.segment = [];
+delete mem.workerRoads.committed;
+mem.workerRoads.allowance = 1500;
+mem.traffic = { 916: { haulerSavings: 50, usefulSince: Game.time, last: Game.time } };
+r.getTerrain = () => ({ get: (x, y) => (x === 18 && y === 16 ? TERRAIN_MASK_SWAMP : 0) });
+assert.ok(
+    context()
+        .roads.pickSegment(() => true, new Set())
+        .some((c) => c.x === 18 && c.y === 16),
+    'use loaded hauler traffic even outside controller and worksite routes'
+);
+mem.workerRoads.segment = [];
+mem.workerRoads.freightCredit = 0;
+assert.equal(
+    context()
+        .roads.pickSegment(() => true, new Set())
+        .some((c) => c.x === 18 && c.y === 16),
+    false,
+    'do not finance another swamp crossing solely from a busy construction queue'
+);
+const sourceId = r.find(FIND_SOURCES)[0].id;
+structure(r, 'road', {}, 18, 16);
+carrier.pos = new Position(18, 16, r.name);
+carrier.store.energy = 50;
+Game.time++;
+carrier.memory.colony.loadedStep = {
+    room: r.name,
+    tick: Game.time - 1,
+    key: 17 * 50 + 16,
+    weight: 1,
+    power: 2,
+    source: sourceId,
+    cargo: 50
+};
+planCity(context());
+const credit = mem.workerRoads.freightCredit;
+assert.ok(credit > 0, 'a settled loaded crossing earns the estimated saving');
+Game.time++;
+planCity(context());
+assert.equal(mem.workerRoads.freightCredit, credit, 'standing on a road earns nothing');

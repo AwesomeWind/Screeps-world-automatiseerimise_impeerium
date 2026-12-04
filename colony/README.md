@@ -37,6 +37,7 @@ Colony.boost('worker-name', 'LH') // 给有相应身体部件的 creep 登记 bo
 | `reserveEnergy` | 房间 storage 与 terminal 的合计能量保留量，也是判断对外投入的条件 |
 | `workers`、`defenders`、`buildSites` | 通用工人目标数、防御编制和同时开放的工地数。平时最低防御配置在出现威胁时征募 |
 | `fortifyEarly` | 提前保护已有核心建筑，并优先建设首座 Tower。默认关闭，defense 预设开启。房内有敌方 creep 时自动采用应急顺序。 |
+| `protectLastSpawn` | 默认开启。唯一可用 Spawn 遇袭、空塔来不及防守或预计即将被毁时，可消耗一次 safe mode。用 `Colony.set('protectLastSpawn', false, room)` 可按房间关闭。 |
 | `scout`、`remoteLimit`、`colonyLimit`、`raidLimit` | 侦察开关、每母房外矿数、同时进行的殖民数和每母房攻击行动数 |
 | `colonyTarget` | 指定允许殖民的邻房。空字符串允许自动选房。指定后即使该房建成，也只允许这一目标。 |
 | `industry`、`reaction`、`commodity`、`stockTarget` | 工业开关、Lab 与 Factory 的目标产品和库存目标。所选配方使用游戏常量校验 |
@@ -49,6 +50,8 @@ Colony.boost('worker-name', 'LH') // 给有相应身体部件的 creep 登记 bo
 - 从零开荒时，若 Spawn 距控制器最多 8 格、距能源点最多 4 格且有 300 孵化能量，首名工人采用 2 WORK、1 CARRY、1 MOVE。RCL 2–7 的健康房间在已有五座 Extension、各能源点有矿工、至少两名本地工人及两名运输工时，可以保留一名驻点升级工。RCL 2 先满足基础施工，后续阶段按本房首座 Tower、Storage、Terminal 和储备需求调整。运输工提前向升级工交付，断供时工人可自行取能。`Colony.status(room).progression` 显示实际驻点和供给者。
 - Storage 与 Terminal 的能量合计跌破 `reserveEnergy` 时，保留一名工人处理普通工作，其他可用工人帮助收运。恢复线为储备目标加 10%，额外部分最多 1,000。控制器保级、濒临衰减的建筑、核心设施施工及防御仍可调用工人。跨房 Terminal 支援优先考虑储备缺口占本房目标比例最大的接收房。
 - 工业房按 `reaction`、`commodity` 和 `stockTarget` 生产。Lab 可从原料分批合成中间产物，运输工按运力补料及收货。Factory 在空间和储备允许时预备最多四批原料。当前反应和等待原因可看 `Colony.status(room).industry`。RCL 8 房间满足库存目标或关闭工业、没有在建工地且持续有余量时，可分配驻点工人继续积累 GCL。
+- 中间料够一批或足够完成剩余目标时，Lab 优先切到最终配方，计入本房 hauler 正在搬运的原料。RCL 1–7 剩余不超过 250 tick 且缺少能执行保级的本地 worker 或 pioneer 时，可以临时派一名有相应部件的本地矿工或矿物工续期。房间摘要 `emergencyUpgrader` 记录本 tick 的接班者。
+- RCL 2–3 的新房会记录运输工载货过沼泽时可省的移动时间。施工预算允许时优先选一格有反复通行记录的路段；后续额外沼泽路按已铺道路的实际载货通行、载量和行程估算可再投入的能量。矿点持续积压且实测行程长时可临时增配运输工。
 - RCL 8 的控制器另外保留应急时间。按官服常量，和平时剩余 105,000 tick 才派一名已有工人保养，补到 110,000 即释放。采运岗位空缺、近期遇敌或低库存/库存下降且采运明显衰退时，改用 125,000 和 130,000。房间复用连续 300 tick 窗口内实际能源矿采量、仓储入账及出账来判断供能。遭遇入侵时优先防守，退敌后 1,500 tick 使用较高维护线。控制器被封锁时等待解封；交战期间剩余不足或等于 3,000 tick，仅允许已在升级范围内、携能且周围四格没有敌方 creep 的保养工就地续期。可用 `Colony.status(room).controllerCare` 查看倒计时、启动与释放线、原因及被派工人。
 
 - 有可用 Storage 的 RCL 5+ 房间接管现有 Link。仓旁相邻且有交接位的接收 Link 与能源矿旁有共同站位的发送 Link 配对。发送端积攒一批能量后按冷却及接收容量发送；轮到仓旁值守的 hauler 把接收端能量送入 Storage。矿物仍走容器运输。蓝图仅在还有 RCL 名额且交接位可达时增加新 Link，已有建筑保留。

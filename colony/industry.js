@@ -68,12 +68,26 @@ class Industry {
     labBatch(goal, target, lot) {
         const memory = this.ctx.memory;
         const pending = memory.labBatch;
-        const stores = [...this.ctx.stock, ...this.labs.filter((l) => !this.used.has(l))];
+        const stores = [
+            ...this.ctx.stock,
+            ...this.labs.filter((l) => !this.used.has(l)),
+            ...this.ctx.residents('hauler').filter((c) => c.room.name === this.ctx.room.name)
+        ];
         const available = (res) => stores.reduce((n, s) => n + amount(s, res), 0);
         const remaining = target - this.total(goal);
         if (remaining <= 0) {
             delete memory.labBatch;
             return { product: goal, target };
+        }
+        const finalInputs = reagents(goal);
+        const ready = finalInputs.length === 2 ? Math.min(...finalInputs.map(available)) : 0;
+        // Finish a usable lot before staging more intermediates. Keep the selection during delivery.
+        if (
+            ready >= Math.min(lot, Math.ceil(remaining / 5) * 5) ||
+            (pending?.product === goal && pending.goalTarget === target && ready >= 5)
+        ) {
+            memory.labBatch = { goal, goalTarget: target, product: goal, target };
+            return memory.labBatch;
         }
         if (
             pending?.goal === goal &&

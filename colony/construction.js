@@ -133,6 +133,7 @@ export class Construction {
         )
             return 3;
         if (type === 'extension') return 4;
+        if (type === 'road' && ctx.roads?.state.freightTile === tile(pos.x, pos.y)) return 3.5;
         if (type === 'road' && ctx.roads?.enabled && ctx.roads.state.segment.includes(tile(pos.x, pos.y)))
             return 5;
         const k = tile(pos.x, pos.y);
@@ -179,6 +180,13 @@ export class Construction {
         if (s.committed !== site.id) {
             if ((s.allowance || 0) < site.progressTotal - site.progress) return null;
             s.committed = site.id;
+            if (s.freightTile === tile(site.pos.x, site.pos.y) && s.fundedFreightSite !== site.id) {
+                s.freightCredit = Math.max(
+                    0,
+                    (s.freightCredit ?? 1500) - (site.progressTotal - site.progress)
+                );
+                s.fundedFreightSite = site.id;
+            }
         }
         if (s.site !== site.id || !builders.some((w) => w.name === s.builder)) {
             s.builder =
@@ -217,12 +225,12 @@ export class Construction {
                 bestDistance = distance;
             }
         }
-        if (managed && bestRank >= 5) {
+        if (managed && (bestRank >= 5 || ctx.roads.state.freightTile != null)) {
             const road = this.assignedRoad(creep);
             if (road && approachable(creep, road)) {
                 // One paver can clear an inherited site when all slots block the selected corridor.
                 const freesSlot = ctx.roads.state.segment.length && ctx.sites.length >= ctx.policy.buildSites;
-                if ((freesSlot ? 5 : this.rank('road', road.pos)) <= bestRank) best = road;
+                if (Math.min(freesSlot ? 5 : Infinity, this.rank('road', road.pos)) <= bestRank) best = road;
             }
         }
         if (best) (ctx.summary.constructionWorkers ||= {})[creep.name] = best.id;

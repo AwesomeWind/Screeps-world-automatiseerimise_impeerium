@@ -272,7 +272,8 @@ export class EnergyFlow {
                 trip && Game.time - trip.tick < 300 && trip.energy > 0
                     ? Math.ceil((rate * trip.ticks) / trip.energy) - 1
                     : 1;
-            return n + Math.max(1, Math.min(2, count));
+            const limit = Game.time - f.stats.swampDelay < 300 ? 4 : 2;
+            return n + Math.max(1, Math.min(limit, count));
         }, 0);
     }
 }

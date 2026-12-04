@@ -9,6 +9,7 @@ const defaults = {
     defenders: 1,
     buildSites: 3,
     fortifyEarly: false,
+    protectLastSpawn: true,
     industry: true,
     trade: true,
     reaction: 'OH',

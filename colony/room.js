@@ -68,10 +68,15 @@ export class RoomEconomy {
         this.stockTotals ||= new Map();
         if (!this.stockTotals.has(res)) {
             this.industryStores ||= [
-                ...this.stock, ...this.byType(STRUCTURE_LAB), ...this.byType(STRUCTURE_FACTORY),
-                ...this.members.filter(c => c.room.name === this.room.name)
+                ...this.stock,
+                ...this.byType(STRUCTURE_LAB),
+                ...this.byType(STRUCTURE_FACTORY),
+                ...this.members.filter((c) => c.room.name === this.room.name)
             ];
-            this.stockTotals.set(res, this.industryStores.reduce((sum, s) => sum + amount(s, res), 0));
+            this.stockTotals.set(
+                res,
+                this.industryStores.reduce((sum, s) => sum + amount(s, res), 0)
+            );
         }
         return this.stockTotals.get(res);
     }
@@ -146,11 +151,23 @@ export class RoomEconomy {
         const { population: p, policy } = this;
         const noWork = !this.residents('worker').length && !this.residents('miner').length;
         const workerOptions = this.workerBody();
-        const localBootstrap=noWork && this.progress.goal!=='defend' && this.room.controller.level===1 &&
-            this.room.energyAvailable>=300 && this.spawns.some(sp=>sp.pos.getRangeTo(this.room.controller)<=8 &&
-                this.sources.some(s=>s.pos.getRangeTo(sp)<=4));
-        p.need('worker', 1, noWork ? 110 : 91, 'bootstrap_and_controller',
-            localBootstrap?{bodyProfile:'local_starter'}:noWork?{}:workerOptions);
+        const localBootstrap =
+            noWork &&
+            this.progress.goal !== 'defend' &&
+            this.room.controller.level === 1 &&
+            this.room.energyAvailable >= 300 &&
+            this.spawns.some(
+                (sp) =>
+                    sp.pos.getRangeTo(this.room.controller) <= 8 &&
+                    this.sources.some((s) => s.pos.getRangeTo(sp) <= 4)
+            );
+        p.need(
+            'worker',
+            1,
+            noWork ? 110 : 91,
+            'bootstrap_and_controller',
+            localBootstrap ? { bodyProfile: 'local_starter' } : noWork ? {} : workerOptions
+        );
         p.need('hauler', 1, 100, 'restore_delivery');
         if (this.hostiles.length || policy.defenders > 1)
             p.need('guard', policy.defenders, this.hostiles.length ? 98 : 55, 'room_defense');
@@ -260,7 +277,9 @@ export class RoomEconomy {
         return {};
     }
     defend() {
-        for (const tower of this.byType(STRUCTURE_TOWER)) {
+        const towers = this.byType(STRUCTURE_TOWER);
+        this.protectLastSpawn(towers);
+        for (const tower of towers) {
             const enemy = nearest(tower, this.hostiles);
             if (enemy) tower.attack(enemy);
             else {
@@ -275,6 +294,85 @@ export class RoomEconomy {
                 }
             }
         }
+    }
+    protectLastSpawn(towers) {
+        const ctrl = this.room.controller;
+        if (
+            this.spawns.length !== 1 ||
+            !this.hostiles.length ||
+            !ctrl.safeModeAvailable ||
+            ctrl.safeMode ||
+            ctrl.safeModeCooldown ||
+            ctrl.upgradeBlocked ||
+            this.policy.protectLastSpawn === false
+        ) {
+            delete this.memory.spawnDefense;
+            return;
+        }
+        const spawn = this.spawns[0];
+        const previous = this.memory.spawnDefense;
+        this.memory.spawnDefense = { id: spawn.id, hits: spawn.hits, tick: Game.time };
+        const damage =
+            previous?.id === spawn.id && previous.tick === Game.time - 1
+                ? Math.max(0, previous.hits - spawn.hits)
+                : 0;
+        let incoming = 0;
+        for (const hostile of this.hostiles) {
+            const range = spawn.pos.getRangeTo(hostile);
+            if (range > 3) continue;
+            let melee = 0,
+                ranged = 0,
+                dismantle = 0;
+            for (const p of hostile.body || []) {
+                if (!p.hits) continue;
+                const boost = p.boost && BOOSTS[p.type]?.[p.boost];
+                if (p.type === ATTACK && range <= 1) melee += ATTACK_POWER * (boost?.attack || 1);
+                if (p.type === WORK && range <= 1) dismantle += DISMANTLE_POWER * (boost?.dismantle || 1);
+                if (p.type === RANGED_ATTACK) ranged += RANGED_ATTACK_POWER * (boost?.rangedAttack || 1);
+            }
+            incoming += Math.max(melee, dismantle) + ranged;
+        }
+        if (!incoming) return;
+        const cover = this.byType(STRUCTURE_RAMPART).find((r) => spawn.pos.getRangeTo(r) === 0);
+        const exposedHits = spawn.hits + (cover?.hits || 0);
+        if (
+            exposedHits <= incoming ||
+            (damage && (!towers.some((t) => amount(t) >= TOWER_ENERGY_COST) || exposedHits <= damage * 3))
+        ) {
+            this.summary.spawnDefense = { spawn: spawn.id, damage, incoming, code: ctrl.activateSafeMode() };
+        }
+    }
+    emergencyUpgrader() {
+        const ctrl = this.room.controller;
+        if (!this.controllerAccess || ctrl.level >= 8 || ctrl.upgradeBlocked || ctrl.ticksToDowngrade > 250)
+            return;
+        const local = this.members.filter(
+            (c) =>
+                c.room.name === this.room.name &&
+                !c.spawning &&
+                !c.memory.colony.operation &&
+                c.getActiveBodyparts(WORK) &&
+                c.getActiveBodyparts(CARRY) &&
+                c.getActiveBodyparts(MOVE) &&
+                approachable(c, ctrl)
+        );
+        if (local.some((c) => ['worker', 'pioneer'].includes(c.memory.colony.role))) return;
+        const candidates = local.filter(
+            (c) =>
+                ['miner', 'driller'].includes(c.memory.colony.role) &&
+                (amount(c) || free(c)) &&
+                c.ticksToLive > c.pos.getRangeTo(ctrl) &&
+                (!this.hostiles.length ||
+                    (amount(c) &&
+                        c.pos.getRangeTo(ctrl) <= 3 &&
+                        this.hostiles.every((h) => c.pos.getRangeTo(h) > 4)))
+        );
+        return (
+            nearest(
+                ctrl,
+                candidates.filter((c) => amount(c))
+            ) || nearest(ctrl, candidates)
+        );
     }
     supplies(res) {
         return [
@@ -345,8 +443,8 @@ export class RoomEconomy {
         if (!mem.working) return this.gather(creep);
         const ctrl = this.room.controller;
         const maintaining = this.roads?.keepController(creep);
-        const rescue = ctrl.ticksToDowngrade < 3000 &&
-            (ctrl.level < 8 || (!this.caretaker && !this.hostiles.length));
+        const rescue =
+            ctrl.ticksToDowngrade < 3000 && (ctrl.level < 8 || (!this.caretaker && !this.hostiles.length));
         if (this.controllerAccess && !ctrl.upgradeBlocked && (rescue || maintaining))
             return act(creep, 'upgradeController', ctrl);
         const target = this.fillTarget(creep);
@@ -442,7 +540,12 @@ export class RoomEconomy {
             if ((!from || this.flow.nearField(from, 2)) && this.flow.collect(creep)) return;
             if (from && this.freight.collect(creep, from, RESOURCE_ENERGY)) return;
         }
-        if (this.early && (this.progress.goal!=='produce' || !this.freight.requests.length) && this.early.supply(creep)) return;
+        if (
+            this.early &&
+            (this.progress.goal !== 'produce' || !this.freight.requests.length) &&
+            this.early.supply(creep)
+        )
+            return;
         if (res === RESOURCE_ENERGY && creep.memory.colony.fieldTrip) {
             const sink =
                 this.stock.find((s) => this.freight.space(s, res) > 0 && approachable(creep, s)) ||
@@ -558,6 +661,11 @@ export class RoomEconomy {
     runResident(creep) {
         if (creep.room.name !== this.room.name)
             return creep.moveTo(new RoomPosition(25, 25, this.room.name), { reusePath: 15, range: 15 });
+        if (this.rescueWorker === undefined) this.rescueWorker = this.emergencyUpgrader() || null;
+        if (creep === this.rescueWorker) {
+            this.summary.emergencyUpgrader = creep.name;
+            return amount(creep) ? act(creep, 'upgradeController', this.room.controller) : this.gather(creep);
+        }
         switch (creep.memory.colony.role) {
             case 'worker':
                 if (this.roads) {
