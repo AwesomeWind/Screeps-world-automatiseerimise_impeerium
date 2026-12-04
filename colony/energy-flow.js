@@ -49,6 +49,10 @@ export class EnergyFlow {
         state.tick = Game.time;
         state.window.netStock = ctx.energy - state.window.openingStock;
         if (Game.time - state.window.start === 300) {
+            if (ctx.room.controller.level === 8 && state.lastWindow?.end === state.window.start) {
+                state.window.previousStockIn = state.lastWindow.stockIn;
+                state.window.previousHarvested = state.lastWindow.harvested;
+            }
             state.lastWindow = { ...state.window, end: Game.time };
             state.window = this.window();
         }
@@ -71,6 +75,7 @@ export class EnergyFlow {
             netStock: 0,
             stockIn: 0,
             stockOut: 0,
+            ...(this.ctx.room.controller.level === 8 && this.ctx.room.getEventLog ? { harvested: 0 } : {}),
             delivered: {},
             fullTicks: {}
         };
@@ -119,6 +124,9 @@ export class EnergyFlow {
         if (!room.getEventLog) return;
         const w = this.state.window;
         for (const e of room.getEventLog()) {
+            if (w.harvested != null && e.event === EVENT_HARVEST &&
+                this.fields.some(f => f.source.id === e.data.targetId))
+                w.harvested += e.data.amount;
             const station = this.ctx.memory.earlyUpgrade;
             if (
                 station?.workerId &&

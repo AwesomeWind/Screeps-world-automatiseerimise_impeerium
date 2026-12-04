@@ -7,6 +7,7 @@ import { NewRoomUpkeep } from './upkeep.js';
 import { EnergyLinks } from './links.js';
 import { earlyUpgrade } from './early-upgrade.js';
 import { RoomProgression } from './progression.js';
+import { controllerCaretaker } from './controller-care.js';
 
 export class RoomEconomy {
     constructor(room, members, policy, memory, controllerAccess) {
@@ -41,6 +42,7 @@ export class RoomEconomy {
         this.assess();
         this.progress = new RoomProgression(this);
         this.early = earlyUpgrade(this);
+        this.caretaker = controllerCaretaker(this);
         if (!this.spawns.length) {
             const site = this.sites.find((s) => s.structureType === STRUCTURE_SPAWN);
             const present = room
@@ -321,6 +323,10 @@ export class RoomEconomy {
             if (!stores.length && !amount(creep) && !free(creep, RESOURCE_ENERGY)) return creep.drop(mineral);
             if (!amount(creep) && !free(creep, RESOURCE_ENERGY)) return;
         }
+        if (this.caretaker === creep) {
+            if (amount(creep)) return act(creep, 'upgradeController', this.room.controller);
+            return this.gather(creep);
+        }
         const stationed = this.early?.worker === creep;
         if (this.progress.divertToStorage(creep)) return;
         if (this.early?.canWorkHere(creep) && amount(creep)) {
@@ -339,7 +345,9 @@ export class RoomEconomy {
         if (!mem.working) return this.gather(creep);
         const ctrl = this.room.controller;
         const maintaining = this.roads?.keepController(creep);
-        if (this.controllerAccess && (ctrl.ticksToDowngrade < 3000 || maintaining))
+        const rescue = ctrl.ticksToDowngrade < 3000 &&
+            (ctrl.level < 8 || (!this.caretaker && !this.hostiles.length));
+        if (this.controllerAccess && !ctrl.upgradeBlocked && (rescue || maintaining))
             return act(creep, 'upgradeController', ctrl);
         const target = this.fillTarget(creep);
         if (
@@ -360,7 +368,7 @@ export class RoomEconomy {
             this.sites.filter((s) => s.structureType === STRUCTURE_SPAWN)
         );
         if (spawnSite && !this.spawns.length) return act(creep, 'build', spawnSite);
-        if (stationed) return act(creep, 'upgradeController', ctrl);
+        if (stationed && !ctrl.upgradeBlocked) return act(creep, 'upgradeController', ctrl);
         if (this.controllerAccess && ctrl.level === 1 && this.spawns.length)
             return act(creep, 'upgradeController', ctrl);
         const site = this.construction.siteFor(creep);
@@ -374,7 +382,8 @@ export class RoomEconomy {
             this.repairTargets().filter((s) => this.construction.maintain(s))
         );
         if (broken) return act(creep, 'repair', broken);
-        if (this.controllerAccess) return act(creep, 'upgradeController', ctrl);
+        if (this.controllerAccess && !ctrl.upgradeBlocked && (ctrl.level < 8 || !this.hostiles.length))
+            return act(creep, 'upgradeController', ctrl);
     }
     repairTargets() {
         return (this.repairs ||= this.structures.filter(

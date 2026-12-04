@@ -20,6 +20,8 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
     }
     const first = snap.rooms[home].objects.find((x) => x.type === 'controller');
     const owner = first.user;
+    const care = ['care-peace', 'care-routine', 'care-income', 'care-threat', 'care-blocked'].includes(variant) &&
+        require('./private-controller-care.cjs')(server, snap, home, variant.slice(5));
     let weakSource, weakMiner;
     const handover = {};
     if (variant === 'weak-miner') {
@@ -38,7 +40,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         weakMiner.body = ['work', 'work', 'carry', 'move'].map((type) => ({ type, hits: 100 }));
         Object.assign(weakMiner, { hits: 400, hitsMax: 400, storeCapacity: 50, ageTime: snap.end + 1200 });
         weakMiner.store.energy = Math.min(50, weakMiner.store.energy || 0);
-    } else assert.ok(!variant || variant === 'rcl3', 'Unknown replica variant');
+    } else assert.ok(!variant || variant === 'rcl3' || care, 'Unknown replica variant');
     const target = names[1],
         race = variant === 'rcl3';
     if (race) assert.equal(snap.rooms[target].objects.find((o) => o.type === 'controller').level, 2);
@@ -112,6 +114,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         upgradeWorkerTicks = 0;
     let finalUpgraders = [];
     for (let i = 1; i <= ticks; i++) {
+        if (care) await care.before(i);
         await server.tick();
         // Sample both rooms in two RPCs after settlement. Static structures need no per-tick reread.
         const [samples, logs] = await Promise.all([
@@ -128,6 +131,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
                 m = metrics[n],
                 ctrl = objects.find((o) => o.type === 'controller');
             assert.equal(ctrl?.user, bot.id, 'lost room ' + n);
+            if (care && n === home) await care.sample(i, ctrl, JSON.parse(raw || '[]'), bot);
             if (race && n === target) {
                 assert.ok(ctrl.level >= 2, 'controller downgraded');
                 if (ctrl.level >= 3) milestone = i;
@@ -265,6 +269,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
     for (const n of names) metrics[n].links = state.rooms[n].summary.links;
     const result = {
         from: snap.end,
+        ...(care ? { controllerCare: care.records } : {}),
         ticks: milestone || ticks,
         ...(race
             ? {

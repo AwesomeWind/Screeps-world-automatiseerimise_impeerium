@@ -60,6 +60,10 @@ export function reset() {
         MOVE: 'move',
         CARRY: 'carry',
         CLAIM: 'claim',
+        CREEP_LIFE_TIME: 1500,
+        EVENT_HARVEST: 5,
+        CONTROLLER_DOWNGRADE: { 8: 200000 },
+        CONTROLLER_DOWNGRADE_SAFEMODE_THRESHOLD: 5000,
         ATTACK: 'attack',
         RANGED_ATTACK: 'ranged_attack',
         HEAL: 'heal',
@@ -172,7 +176,7 @@ export function room(name = 'W1N1', level = 1, owned = true) {
         owner: owned ? { username: 'me' } : undefined,
         level,
         pos: new Position(15, 15, name),
-        ticksToDowngrade: 10000
+        ticksToDowngrade: level === 8 ? CONTROLLER_DOWNGRADE[8] : 10000
     };
     r.objects[FIND_SOURCES] = [{ id: name + '-source', energy: 3000, pos: new Position(20, 20, name) }];
     Game.rooms[name] = r;
