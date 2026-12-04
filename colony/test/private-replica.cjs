@@ -1,0 +1,245 @@
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const { performance } = require('node:perf_hooks');
+const { TerrainMatrix } = require('screeps-server-mockup');
+
+module.exports = async function replica(server, bundle, file, ticks, variant) {
+    const snap = JSON.parse(fs.readFileSync(file, 'utf8')),
+        world = server.world,
+        { db, env } = server.common.storage;
+    const names = Object.keys(snap.rooms),
+        home = names[0];
+    for (const n of names) {
+        await world.addRoom(n);
+        await world.setTerrain(n, TerrainMatrix.unserialize(snap.rooms[n].terrain));
+    }
+    const first = snap.rooms[home].objects.find((x) => x.type === 'controller');
+    const owner = first.user;
+    let weakSource, weakMiner;
+    const handover = {};
+    if (variant === 'weak-miner') {
+        const objects = snap.rooms[home].objects;
+        weakSource = objects.find(
+            (s) =>
+                s.type === 'source' &&
+                objects.some(
+                    (l) => l.type === 'link' && Math.max(Math.abs(l.x - s.x), Math.abs(l.y - s.y)) <= 1
+                )
+        )._id;
+        weakMiner = objects.find(
+            (c) => c.type === 'creep' && snap.creeps[c.name]?.colony.source === weakSource
+        );
+        assert.ok(weakMiner);
+        weakMiner.body = ['work', 'work', 'carry', 'move'].map((type) => ({ type, hits: 100 }));
+        Object.assign(weakMiner, { hits: 400, hitsMax: 400, storeCapacity: 50, ageTime: snap.end + 1200 });
+        weakMiner.store.energy = Math.min(50, weakMiner.store.energy || 0);
+    } else assert.ok(!variant, 'Unknown replica variant');
+    await world.addRoomObject(home, 'controller', first.x, first.y, { level: 0 });
+    const bot = await world.addBot({
+        username: 'replica',
+        room: home,
+        x: 25,
+        y: 25,
+        cpu: snap.cpu,
+        gcl: snap.gcl,
+        modules: { main: bundle }
+    });
+    const rooms = {},
+        metrics = {};
+    for (const n of names) {
+        await db['rooms.objects'].removeWhere({ room: n });
+        await db.rooms.update({ _id: n }, { $set: { active: true } });
+        for (const o of snap.rooms[n].objects) {
+            if (o.user === owner) o.user = bot.id;
+            await db['rooms.objects'].insert(o);
+        }
+        rooms[n] = snap.rooms[n].memory;
+        const readback = await world.roomObjects(n);
+        assert.equal(readback.length, snap.rooms[n].objects.length);
+        assert.equal(readback.find((o) => o.type === 'controller').user, bot.id);
+        metrics[n] = {
+            harvest: 0,
+            sent: 0,
+            received: 0,
+            minedToLink: 0,
+            linkToStorage: 0,
+            build: 0,
+            upgrade: 0,
+            repairEnergy: 0,
+            workers: {},
+            sourceHarvest: {},
+            sourceUnstaffed: {},
+            samples: [],
+            missingMiner: 0,
+            missingHauler: 0,
+            storageStart: readback.find((o) => o.type === 'storage')?.store.energy || 0
+        };
+    }
+    // Outside rooms, account services and the official order book are outside this two-room fixture.
+    for (const n of names)
+        Object.assign((snap.strategy.rooms[n] ||= {}), {
+            scout: false,
+            raidLimit: 0,
+            remoteLimit: 0,
+            colonyLimit: 0,
+            trade: false
+        });
+    await env.set(env.keys.GAMETIME, snap.end);
+    await env.set(
+        env.keys.MEMORY + bot.id,
+        JSON.stringify({
+            creeps: snap.creeps,
+            colony: { rooms, strategy: snap.strategy, intel: {}, operations: {}, boosts: {} }
+        })
+    );
+    await server.start();
+    const C = server.common.configManager.config.common.constants,
+        cargo = new Map(),
+        start = performance.now();
+    for (let i = 1; i <= ticks; i++) {
+        await server.tick();
+        // Sample both rooms in two RPCs after settlement. Static structures need no per-tick reread.
+        const [samples, logs] = await Promise.all([
+            db['rooms.objects'].find({
+                room: { $in: names },
+                type: { $in: ['creep', 'source', 'controller', 'container', 'link', 'storage'] }
+            }),
+            env.hmget(env.keys.ROOM_EVENT_LOG, names)
+        ]);
+        for (const [roomIndex, n] of names.entries()) {
+            const objects = samples.filter((o) => o.room === n),
+                raw = logs[roomIndex];
+            const byId = new Map(objects.map((o) => [String(o._id), o])),
+                m = metrics[n],
+                ctrl = objects.find((o) => o.type === 'controller');
+            assert.equal(ctrl?.user, bot.id, 'lost room ' + n);
+            const units = objects.filter((o) => o.type === 'creep' && !o.spawning && o.user === bot.id);
+            const sources = objects.filter((o) => o.type === 'source');
+            const near = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) <= 1;
+            for (const src of sources)
+                if (!units.some((o) => o.name.startsWith('miner-') && near(o, src)))
+                    m.sourceUnstaffed[src._id] = (m.sourceUnstaffed[src._id] || 0) + 1;
+            if (i % 300 === 0)
+                m.samples.push({
+                    i,
+                    storage: objects.find((o) => o.type === 'storage')?.store.energy || 0,
+                    haulers: units.filter((o) => o.name.startsWith('hauler-')).length,
+                    bins: sources.map(
+                        (s) => objects.find((o) => o.type === 'container' && near(o, s))?.store.energy || 0
+                    )
+                });
+            if (!units.some((o) => o.name.startsWith('miner-'))) m.missingMiner++;
+            if (!units.some((o) => o.name.startsWith('hauler-'))) m.missingHauler++;
+            for (const u of units.filter((o) => o.name.startsWith('worker-'))) {
+                m.workers[u.name] ||= {
+                    body: u.body.reduce((a, p) => ((a[p.type] = (a[p.type] || 0) + 1), a), {}),
+                    first: i,
+                    build: 0,
+                    upgrade: 0,
+                    repair: 0,
+                    born: !snap.creeps[u.name]
+                };
+                m.workers[u.name].last = i;
+            }
+            for (const e of JSON.parse(raw || '[]')) {
+                const a = byId.get(String(e.objectId)),
+                    b = byId.get(String(e.data?.targetId)),
+                    v = e.data?.amount || 0;
+                if (e.event === C.EVENT_HARVEST && b?.type === 'source') {
+                    m.harvest += v;
+                    m.sourceHarvest[b._id] = (m.sourceHarvest[b._id] || 0) + v;
+                    if (
+                        weakSource === b._id &&
+                        a?.name?.startsWith('miner-') &&
+                        !snap.creeps[a.name] &&
+                        a.body.filter((p) => p.type === 'work' && p.hits > 0).length === 5 &&
+                        byId.has(weakMiner._id)
+                    ) {
+                        handover.arrived ||= i;
+                        handover.name = a.name;
+                    }
+                }
+                const w = m.workers[a?.name];
+                if (e.event === C.EVENT_BUILD) {
+                    m.build += v;
+                    if (w) w.build += v;
+                }
+                if (e.event === C.EVENT_UPGRADE_CONTROLLER) {
+                    m.upgrade += v;
+                    if (w) w.upgrade += v;
+                }
+                if (e.event === C.EVENT_REPAIR) {
+                    m.repairEnergy += e.data.energySpent || 0;
+                    if (w) w.repair += e.data.energySpent || 0;
+                }
+                if (e.event !== C.EVENT_TRANSFER || e.data.resourceType !== 'energy') continue;
+                if (a?.type === 'creep' && a.name.startsWith('miner-') && b?.type === 'link')
+                    m.minedToLink += v;
+                if (handover.name && a?.name === handover.name && b?.type === 'link') handover.fed ||= i;
+                if (a?.type === 'link' && b?.type === 'link') {
+                    m.sent += v;
+                    m.received += v - Math.ceil(v * C.LINK_LOSS_RATIO);
+                }
+                if (a?.type === 'link' && b?.type === 'creep') cargo.set(b._id, (cargo.get(b._id) || 0) + v);
+                if (a?.type === 'creep' && cargo.has(a._id)) {
+                    const tagged = Math.min(v, cargo.get(a._id));
+                    if (b?.type === 'storage') m.linkToStorage += tagged;
+                    cargo.set(a._id, cargo.get(a._id) - tagged);
+                }
+            }
+            if (i === ticks) m.storageEnd = objects.find((o) => o.type === 'storage')?.store.energy || 0;
+        }
+        if (i % 100 === 0)
+            assert.deepEqual(
+                (await bot.newNotifications).filter((n) => /Error:|timed out/.test(n.message)),
+                []
+            );
+    }
+    const elapsed = (performance.now() - start) / 1000;
+    if (variant) {
+        if (!handover.fed) {
+            const mem = JSON.parse(await bot.memory),
+                base = await world.roomObjects(home);
+            console.log(
+                JSON.stringify({
+                    handover,
+                    weakSource,
+                    spawn: mem.colony.rooms[home].summary.spawn,
+                    miners: base
+                        .filter((o) => o.type === 'creep' && o.name.startsWith('miner-'))
+                        .map((c) => [c.name, c.x, c.y, c.body.map((p) => p.type), mem.creeps[c.name]?.colony])
+                })
+            );
+        }
+        assert.ok(
+            handover.arrived && handover.fed,
+            'stronger miner did not harvest and supply a link before retirement'
+        );
+        console.log(JSON.stringify(handover));
+    }
+    const state = JSON.parse(await bot.memory).colony;
+    for (const n of names) metrics[n].links = state.rooms[n].summary.links;
+    const result = {
+        from: snap.end,
+        ticks,
+        elapsed,
+        tps: ticks / elapsed,
+        metrics,
+        cpu: state.cpuHistory.summary
+    };
+    if (process.env.REPLICA_RESULT)
+        fs.writeFileSync(process.env.REPLICA_RESULT, JSON.stringify(result, null, 2));
+    console.log(
+        JSON.stringify({
+            ticks,
+            tps: result.tps,
+            rooms: names.map((n) => [
+                n,
+                metrics[n].harvest,
+                metrics[n].linkToStorage,
+                metrics[n].build,
+                metrics[n].upgrade
+            ])
+        })
+    );
+};

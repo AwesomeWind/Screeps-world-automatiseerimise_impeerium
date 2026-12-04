@@ -21,7 +21,9 @@ async function run() {
     const server = new ScreepsServer({ path: dir, logdir: dir, port });
     const energyTrial = ['energy-home','energy-young'].includes(process.argv[2]);
     const roadTrial = ['worker-roads','worker-road-start'].includes(process.argv[2]);
-    const bundlePath = (['pioneer-build','peaceful-upkeep'].includes(process.argv[2]) || energyTrial || roadTrial) && process.argv[3];
+    const replica = process.argv[2] === 'replica';
+    const bundlePath = replica ? process.argv[4] :
+        (['pioneer-build','peaceful-upkeep'].includes(process.argv[2]) || energyTrial || roadTrial) && process.argv[3];
     const bundle = fs.readFileSync(bundlePath || path.join(__dirname, '../../build/colony/main.js'), 'utf8');
     const name = 'W1N1';
     console.log('Isolated world:', dir);
@@ -32,6 +34,9 @@ async function run() {
         const background = new TerrainMatrix();
         for (let x = 0; x < 50; x++) for (let y = 0; y < 50; y++) background.set(x, y, 'wall');
         await server.world.setTerrain('W0N0', background);
+        if (replica) return await require('./private-replica.cjs')(
+            server, bundle, process.argv[3], Number(process.argv[5] || 3200), process.argv[6]
+        );
         await server.world.addRoom(name);
         const terrain = new TerrainMatrix();
         for (let i = 0; i < 50; i++) {

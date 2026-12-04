@@ -45,6 +45,10 @@ Colony.boost('worker-name', 'LH') // 给有相应身体部件的 creep 登记 bo
 
 ## 游戏行为
 
+- 有可用 Storage 的 RCL 5+ 房间接管现有 Link。仓旁相邻且有交接位的接收 Link 与能源矿旁有共同站位的发送 Link 配对。发送端积攒一批能量后按冷却及接收容量发送；轮到仓旁值守的 hauler 把接收端能量送入 Storage。矿物仍走容器运输。蓝图仅在还有 RCL 名额且交接位可达时增加新 Link，已有建筑保留。
+- `Colony.status(room).links` 显示接收端及覆盖、未覆盖的能源点。能量统计窗口 `energyFlow.lastWindow.links` 的 `sent` 按能源点记录已结算发送量，`received` 扣除逐笔损耗，`stored` 按实际从接收端取出、转入仓储的能量记账。上个完整窗口内有稳定入仓后才折算长途运力；仍保留仓旁操作和未覆盖矿点的运输岗位。
+- 单个普通自有能源矿的稳定采量按容量、刷新周期及 WORK 采集能力计算。主房目前的目标为 5 WORK。较弱矿工占据唯一工作格时，接班者到达后可与其换位，前任转为工人。健康的新房工人在较长补给路线上使用满载平地机动身体；有实际供能、工程和孵化预算的成熟房可配一名重施工工人，其余普通岗位及救急工人沿用轻型模板。孵化决策摘要含实际选择的 `bodyProfile` 与 `bodyCost`。
+
 - 和平的 RCL 2–3 新房已有 Spawn、尚无 Storage 时，常规 Rampart 维修在目标耐久的 60% 启动，补到目标后结束；目标仍取 50000 与最大耐久 65% 中的较小值。同一处日常维修每 tick 最多派一名本地工人，保级、遇敌和临近衰减抢修仍优先。已批准的共用路段有主建工人时，现场范围内最多再派一名携能的空闲工人，前提是按剩余进度、部件和现有能量估算至少能提前一个 tick。实际派工可看 `upkeepWorkers`、`workerRoads.helper` 和 `constructionWorkers`。
 
 - 成熟房间在 300 tick 的采样周期内观测到同格至少 8 次可节省移动 tick 的载货通行时，优先铺设该格，再考虑扩产 Lab。若一座 Lab 能与在用 Lab 首次组成反应范围合适的三座组合，且工业预算、产物目标和至少一批原料都满足，它可以先于该路段。建造与派工共用此顺序。
@@ -167,3 +171,16 @@ node --no-node-snapshot colony/test/private-server.cjs market-reserve
 另外两个 CPU 对照场景使用相同地图、初始库存、20 CPU 配额和 1300 tick 时长，仅改变一处外矿的开关。比较第 301–1300 tick 的 1000 个样本，并核对房间数和外矿数在窗口中保持一致。结果用于这组私服地图和负载，官方服需以真实采样复核。
 
 `pioneer-build` 从相同平地地图、母房库存和零工程进度开始，直到引擎生成首座 Spawn。运行时可在场景名后传入另一份构建文件路径，比较首次到场、首次施工、完工时间和母房运输岗位空缺 tick。
+
+### 从官方房间取样并在私服重放
+
+在仓库根目录运行 `node colony/test/capture-shard3.cjs`，使用现有本地凭据只读采集 W49N41、W49N42 的地形、实体、相关 Bot 记忆、GCL 和 CPU 配额。输出的 `build/colony/replica-<tick>/` 含快照与对应线上包。两次时间读取标明取样窗口。
+
+构建候选包后，在已安装上述依赖的 Linux/WSL 中运行：
+
+```sh
+export NODE_PATH=~/.cache/screeps-colony-acceptance/node_modules
+node colony/test/compare-replica.cjs build/colony/replica-<tick>/snapshot.json 3200
+```
+
+将路径中的占位符替换为采集目录。对照程序在两个独立世界恢复同一份快照，校验基线包哈希，启用本地 RPC 无延迟传输，按实际引擎结算速度连续推进。快照目录的 `baseline-report.json` 和 `candidate-report.json` 含逐矿收获、Link 到仓交付、各 worker 的身体和生命周期产出、仓储样本与 CPU 窗口。额外的单格交班试验可用 `node --no-node-snapshot colony/test/private-server.cjs replica <快照文件> build/colony/main.js 300 weak-miner`。该变体仅在私服修改旧矿工身体和剩余寿命，以触发有在岗弱矿工的接替路径。

@@ -71,6 +71,7 @@ export function loop() {
     };
     for (const ctx of contexts) {
         cpu.measure('defense', () => ctx.defend(), ctx.room.name);
+        if (ctx.links) cpu.measure('links', () => ctx.links.run(), ctx.room.name);
         cpu.measure('population', () => ctx.planPopulation(), ctx.room.name);
         cpu.measure('expeditions', () => expeditions.plan(ctx), ctx.room.name);
         cpu.measure('population', () => ctx.population.spawn(), ctx.room.name);

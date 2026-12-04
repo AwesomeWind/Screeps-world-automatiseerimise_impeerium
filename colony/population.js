@@ -72,7 +72,14 @@ export class Population {
     need(role, count, priority, reason, details = {}) {
         const { members, room } = this.ctx;
         const travel = details.operation ? 65 : 12;
-        const successorParts = details.bodyProfile === 'pioneer_builder' ? pioneerBuilderParts : 0;
+        const successorParts =
+            details.bodyProfile === 'pioneer_builder'
+                ? pioneerBuilderParts
+                : details.bodyProfile === 'hub_worker'
+                  ? 15
+                  : details.bodyProfile === 'travel_worker'
+                    ? 14
+                    : 0;
         const ready = members.filter((c) => {
             const m = c.memory.colony;
             return (
@@ -81,6 +88,7 @@ export class Population {
                 (!details.source || m.source === details.source) &&
                 (c.spawning ||
                     (canServe(c, role) &&
+                        (!details.minWork || c.getActiveBodyparts(WORK) >= details.minWork) &&
                         c.ticksToLive > travel + Math.max(c.body.length, successorParts) * 3))
             );
         }).length;
@@ -116,11 +124,13 @@ export class Population {
             const req = this.queue.shift();
             if (!req) break;
             const emergency = req.priority >= 95;
-            const capacity = emergency || req.role === 'pioneer' ? budget : room.energyCapacityAvailable;
-            const profile =
+            const capacity =
+                emergency || req.role === 'pioneer' || req.minWork ? budget : room.energyCapacityAvailable;
+            let profile =
                 emergency && req.role === 'hauler'
                     ? 'emergency_hauler'
                     : req.bodyProfile || profiles[req.role];
+            if (profile === 'hub_worker' && this.spawnedSpecialist) profile = profiles.worker;
             const build = (bodyProfile) =>
                 BodyBuilder.build(req.role, room, {
                     bodyProfile,
@@ -148,17 +158,25 @@ export class Population {
                     break;
                 }
             }
-            if (!kit.body.length || kit.cost > budget) break;
+            if (
+                !kit.body.length ||
+                kit.cost > budget ||
+                (req.minWork && kit.capacity.workParts < req.minWork)
+            )
+                break;
             const name = [req.role, spawn.id, Game.time].join('-');
-            const { priority, reason, bodyProfile, workTarget, ...assignment } = req;
+            const { priority, reason, bodyProfile, workTarget, minWork, ...assignment } = req;
             const code = spawn.spawnCreep(kit.body, name, { memory: { colony: assignment } });
             summary.spawn = {
                 role: req.role,
                 reason,
+                bodyProfile: profile,
+                bodyCost: kit.cost,
                 result: code,
                 state: code === OK ? 'spawning' : 'rejected'
             };
             if (code === OK) {
+                if (profile === 'hub_worker') this.spawnedSpecialist = true;
                 budget -= kit.cost;
                 memory.pending.push({ ...assignment, name, until: Game.time + kit.body.length * 3 + 1 });
             }

@@ -121,6 +121,7 @@ export class EnergyFlow {
         for (const e of room.getEventLog()) {
             if (this.ctx.roads && e.event !== EVENT_TRANSFER) this.ctx.roads.settle(e);
             if (e.event !== EVENT_TRANSFER || e.data.resourceType !== RESOURCE_ENERGY) continue;
+            this.ctx.links?.settle(e, w);
             const { targetId, amount: quantity } = e.data;
             const fromStock = stock.some((s) => s.id === e.objectId);
             const intoStock = stock.some((s) => s.id === targetId);

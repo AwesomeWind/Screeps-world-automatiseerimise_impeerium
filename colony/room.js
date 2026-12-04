@@ -4,6 +4,7 @@ import { EnergyFlow } from './energy-flow.js';
 import { WorkerRoads } from './worker-roads.js';
 import { Construction } from './construction.js';
 import { NewRoomUpkeep } from './upkeep.js';
+import { EnergyLinks } from './links.js';
 
 export class RoomEconomy {
     constructor(room, members, policy, memory, controllerAccess) {
@@ -30,6 +31,8 @@ export class RoomEconomy {
         if (this.spawns.length && !room.storage && room.controller.level >= 2 && room.controller.level <= 3)
             this.roads = new WorkerRoads(this);
         if (this.roads && !this.construction.alert) this.upkeep = new NewRoomUpkeep(this);
+        if (room.controller.level >= 5 && this.stock.includes(room.storage))
+            this.links = new EnergyLinks(this);
         this.flow = new EnergyFlow(this);
         this.roads?.closeWindow();
         if (!controllerAccess) this.summary.controllerBlock = 'controller_access_required';
@@ -124,7 +127,8 @@ export class RoomEconomy {
     planPopulation() {
         const { population: p, policy } = this;
         const noWork = !this.residents('worker').length && !this.residents('miner').length;
-        p.need('worker', 1, noWork ? 110 : 91, 'bootstrap_and_controller');
+        const workerOptions = this.workerBody();
+        p.need('worker', 1, noWork ? 110 : 91, 'bootstrap_and_controller', noWork ? {} : workerOptions);
         p.need('hauler', 1, 100, 'restore_delivery');
         if (this.hostiles.length || policy.defenders > 1)
             p.need('guard', policy.defenders, this.hostiles.length ? 98 : 55, 'room_defense');
@@ -143,8 +147,31 @@ export class RoomEconomy {
                 stats.beforeRefill.energy > source.energyCapacity / 5;
             const assignment = { source: source.id };
             if (underMined && clearsField) assignment.bodyProfile = 'source_miner';
-            p.need('miner', 1, 85, 'source_income', assignment);
-            if (assignment.bodyProfile && this.flow.hasTwoMiningPositions(field)) {
+            const linkedSource = this.links?.routes.has(source.id);
+            if (linkedSource) {
+                assignment.bodyProfile = 'source_miner';
+                assignment.workTarget = Math.min(5, Math.ceil((source.energyCapacity || 3000) / 600));
+                const miners = this.residents('miner').filter((c) => c.memory.colony.source === source.id);
+                if (
+                    this.room.energyAvailable >= 100 + 100 * assignment.workTarget &&
+                    miners.length &&
+                    miners.reduce((n, c) => n + c.getActiveBodyparts(WORK), 0) < assignment.workTarget &&
+                    miners.length === 1 &&
+                    miners[0].getActiveBodyparts(CARRY) > 0 &&
+                    free(this.room.storage, RESOURCE_ENERGY) > 0
+                ) {
+                    assignment.minWork = assignment.workTarget;
+                    assignment.relieves = miners[0].name;
+                }
+            }
+            p.need(
+                'miner',
+                1,
+                linkedSource ? 92 : 85,
+                linkedSource ? 'link_source_income' : 'source_income',
+                assignment
+            );
+            if (!linkedSource && assignment.bodyProfile && this.flow.hasTwoMiningPositions(field)) {
                 const assigned = this.residents('miner').filter((c) => c.memory.colony.source === source.id);
                 const work = assigned.reduce((sum, c) => sum + c.getActiveBodyparts(WORK), 0);
                 const gap = Math.ceil(source.energyCapacity / 300 / 2) - work;
@@ -153,10 +180,19 @@ export class RoomEconomy {
             }
         }
         if (this.controllerAccess || this.sites.length || this.repairTargets().length)
-            p.need('worker', Math.max(1, policy.workers), 65, 'construction_and_upgrade');
-        p.need('hauler', Math.max(1, this.sources.length), 68, 'carry_capacity');
+            p.need('worker', Math.max(1, policy.workers), 65, 'construction_and_upgrade', workerOptions);
+        const linked = this.sources.filter((s) => this.links?.proven(s)).length;
+        const carriers = Math.max(1, this.sources.length - linked + (linked ? 1 : 0));
+        p.need('hauler', carriers, 68, 'carry_capacity');
         const extras = this.flow.extraHaulers();
-        if (extras) p.need('hauler', Math.max(1, this.sources.length) + extras, 67, 'field_backlog');
+        const throughput = this.links?.carrierFloor() || 0;
+        if (extras || throughput > carriers)
+            p.need(
+                'hauler',
+                Math.max(throughput, carriers + extras),
+                67,
+                extras ? 'field_backlog' : 'ground_round_trip'
+            );
         const mineral = this.minerals[0];
         if (
             policy.industry &&
@@ -167,6 +203,39 @@ export class RoomEconomy {
         ) {
             p.need('driller', 1, 40, 'mineral_extraction');
         }
+    }
+    workerBody() {
+        if (this.summary.health !== 'stable' || !this.residents('hauler').length) return {};
+        const supply = this.flow.state.lastWindow;
+        const hasSpecialist = this.members.some(
+            (c) =>
+                c.memory.colony.role === 'worker' &&
+                !c.memory.colony.operation &&
+                (c.spawning || c.ticksToLive > 65) &&
+                c.getActiveBodyparts(WORK) > 3
+        );
+        if (
+            !hasSpecialist &&
+            this.stock.includes(this.room.storage) &&
+            this.room.energyAvailable >= 1050 &&
+            this.sites.some((s) => s.structureType !== STRUCTURE_ROAD) &&
+            supply?.stockIn > 0 &&
+            this.sources.every((s) => this.residents('miner').some((c) => c.memory.colony.source === s.id)) &&
+            (this.energy >= this.policy.reserveEnergy ||
+                (this.energy >= this.policy.reserveEnergy * 0.75 && supply.netStock > 0))
+        )
+            return { bodyProfile: 'hub_worker' };
+        if (
+            !this.room.storage &&
+            this.room.energyCapacityAvailable >= 500 &&
+            this.sources.some(
+                (s) =>
+                    s.pos.getRangeTo(this.room.controller) > 8 ||
+                    this.sites.some((t) => s.pos.getRangeTo(t) > 8)
+            )
+        )
+            return { bodyProfile: 'travel_worker' };
+        return {};
     }
     defend() {
         for (const tower of this.byType(STRUCTURE_TOWER)) {
@@ -325,6 +394,7 @@ export class RoomEconomy {
     hauler(creep) {
         const res = Object.keys(creep.store).find((k) => amount(creep, k) > 0);
         if (!res) delete creep.memory.colony.fieldTrip;
+        if (this.links?.unload(creep)) return;
         const urgent = this.fillTarget(creep);
         if (res === RESOURCE_ENERGY && urgent && this.flow.deliver(creep, urgent)) return;
         if (!res && urgent) {
@@ -414,6 +484,8 @@ export class RoomEconomy {
             ? this.minerals[0]
             : Game.getObjectById(creep.memory.colony.source) || this.sources[0];
         if (!source) return;
+        if (!mineral && (creep.memory.colony.yieldTick === Game.time || this.links?.handover(creep, source)))
+            return;
         const res = mineral ? source.mineralType : RESOURCE_ENERGY;
         const extractor = mineral && this.byType(STRUCTURE_EXTRACTOR)[0];
         if (mineral && (!extractor || !this.policy.industry || !this.canInvest || !source.mineralAmount)) {
@@ -421,6 +493,7 @@ export class RoomEconomy {
             return;
         }
         if (amount(creep, res) > 0 && free(creep, res) < creep.getActiveBodyparts(WORK) * (mineral ? 1 : 2)) {
+            if (!mineral && this.links?.feed(creep, source)) return;
             const nearby = this.bins.filter((b) => b.pos.getRangeTo(source) <= 2);
             const bin = nearest(
                 creep,

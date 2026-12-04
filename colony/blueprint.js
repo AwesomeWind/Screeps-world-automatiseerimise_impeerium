@@ -80,6 +80,15 @@ function access(grid, origin, extra = []) {
     }
     return dist;
 }
+// Check all service positions against the same projected set of new links.
+export function linkAccessCheck(ctx, cells) {
+    const grid = obstacles(ctx, cells),
+        origin = ctx.spawns[0]?.pos || cells.find((c) => c.type === 'spawn');
+    const base = access(grid, origin);
+    const reachable = (groups, dist) =>
+        groups.every((options) => options.some((p) => dist[index(p.x, p.y)] >= 0));
+    return (groups, extra) => reachable(groups, base) && reachable(groups, access(grid, origin, extra));
+}
 function stepsTo(dist, p, range) {
     let steps = Infinity;
     for (let y = Math.max(0, p.y - range); y <= Math.min(49, p.y + range); y++)

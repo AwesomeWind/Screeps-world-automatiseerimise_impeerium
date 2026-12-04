@@ -127,6 +127,24 @@ function builderSpec(context) {
     if (phase === 'bootstrap') {
         return { base: [WORK, CARRY, MOVE] };
     }
+    if (context.bodyProfile === 'hub_worker') {
+        return {
+            base: [WORK, CARRY, MOVE],
+            steps: [
+                { parts: [WORK, CARRY, MOVE], maxApplications: 3 },
+                { parts: [WORK, WORK, MOVE], maxApplications: 1 }
+            ]
+        };
+    }
+    if (context.bodyProfile === 'travel_worker') {
+        return {
+            base: [WORK, CARRY, MOVE, MOVE],
+            steps: [
+                { parts: [WORK, CARRY, MOVE, MOVE], maxApplications: 2 },
+                { parts: [CARRY, MOVE], maxApplications: 1 }
+            ]
+        };
+    }
     if (context.bodyProfile === 'supplied_builder') {
         return {
             base: [WORK, CARRY, MOVE],
@@ -315,7 +333,7 @@ function resolveSpec(role, room, context, capacity) {
         return upgraderSpec(bodyContext, capacity);
     }
 
-    if (profile === 'builder' || profile === 'mobile_builder' || profile === 'supplied_builder') {
+    if (['builder', 'mobile_builder', 'supplied_builder', 'hub_worker', 'travel_worker'].includes(profile)) {
         return builderSpec(bodyContext);
     }
 
