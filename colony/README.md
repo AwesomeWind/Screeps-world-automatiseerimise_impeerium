@@ -10,10 +10,14 @@
 Colony.use('develop')
 Colony.set('remoteLimit', 1)
 Colony.set('colonyLimit', 0)
+Colony.set('portalMode', 'named')
+Colony.set('expansionSlots', 1)
 Colony.save('slowGrowth')
 ```
 
 这会允许每个有余力的母房经营一处相邻外矿。允许殖民时使用 `Colony.set('colonyLimit', 1)`。帝国同时占用的殖民名额还受 GCL 限制。切换到已保存的策略用 `Colony.use('slowGrowth')`。切换预设会清除帝国级临时调整，并保留各房间的例外。保存预设会保存当前帝国参数。
+
+例如，希望先探路时可在母房设置 `Colony.set('portalMode', 'survey', homeRoom)`。准备资助指定目的房后，改为 `named` 并登记目标。调低 `expansionSlots` 会阻止新的占领，已经归属自己的新房仍可获得最低支援。将防御参数另存为自定义预设，同样会执行这些限制。
 
 ```js
 Colony.set('remoteLimit', 0, 'W1N1')
@@ -40,6 +44,10 @@ Colony.boost('worker-name', 'LH') // 给有相应身体部件的 creep 登记 bo
 | `protectLastSpawn` | 默认开启。唯一可用 Spawn 遇袭、空塔来不及防守或预计即将被毁时，可消耗一次 safe mode。用 `Colony.set('protectLastSpawn', false, room)` 可按房间关闭。 |
 | `scout`、`remoteLimit`、`colonyLimit`、`raidLimit` | 侦察开关、每母房外矿数、同时进行的殖民数和每母房攻击行动数 |
 | `colonyTarget` | 指定允许殖民的邻房。空字符串允许自动选房。指定后即使该房建成，也只允许这一目标。 |
+| `expansionSlots` | 同片殖民和跨片殖民共用的支援名额，默认 1。设为 0 时停止新占领。已占而未独立的房间继续占用名额。外矿与侦察不占此名额。 |
+| `expansionFocus` | `local`（默认）、`remote`、`portal`。对新机会分别优先本片殖民、外矿或已有可用入口的指定跨片任务。已放行并在执行的任务优先延续。本地核心补员仍排在外派前面。 |
+| `portalMode` | `off` 暂停新远征，`survey` 允许侦察，`named` 允许侦察并对明确指定的房间申请占领。发展预设为 `named`，防御预设为 `off` 且支援名额为 0。 |
+| `portalShard`、`portalRoom` | 可选的目的分片和目的房间限制，空字符串表示不额外限制。跨片占领同时检查母房和目的房在各自分片生效的策略，使用两端较小的支援上限。 |
 | `industry`、`reaction`、`commodity`、`stockTarget` | 工业开关、Lab 与 Factory 的目标产品和库存目标。所选配方使用游戏常量校验 |
 | `trade`、`saleReserve`、`energyPrice` | 出售开关、基础保留库存，以及评估交易费用时每单位能量的 credits 估值 |
 | `cpuFloor` | CPU bucket 低于此值时延后工业、市场和城市规划 |
@@ -96,9 +104,9 @@ GCL 按账户计算。多分片各自在 `InterShardMemory` 的 JSON 字段 `col
 
 ### 经 Portal 建立第一座跨分片殖民地
 
-在母房分片的控制台调用 `Colony.startCrossShard(home, destinationShard, targetRoom[, portalRoom])`，返回本次任务 ID。重复相同请求会返回已有 ID。母房所在分片同时支持一项明确指定目标的直达远征。可选的 `portalRoom` 用于指定已知的入口房间。省略时先选择可见的匹配入口，再派侦察兵检查母房所在扇区的四个高速公路交叉房。选门考虑本侧路程、落点到目标的距离及剩余寿命。
+在母房分片的控制台调用 `Colony.startCrossShard(home, destinationShard, targetRoom[, portalRoom])` 登记意向，返回任务 ID。重复相同请求会返回已有 ID。母房所在分片同时支持一项直达远征。只传母房和目的 shard 时，任务只侦察 Portal 落点，可从 `Colony.crossShard().order.observation` 读取房名、控制器所有者、能源点数和敌方 creep 数。确定目标后可撤回侦察任务并登记明确的目的房。函数的第四个参数指定源分片的入口房；策略键 `portalRoom` 指定目的房。省略入口提示时先检查可见的匹配入口，再侦察母房扇区的高速公路交叉房。
 
-目标分片需要已有 CPU 配额并运行同一版 Bot。GCL 名册可由源分片提供。这个命令授权一次跨分片任务，普通邻房殖民继续使用 `colonyLimit`。孵化受母房经济、敌情和 CPU 预算约束。跨分片任务不会自动调整账号 CPU 配额或购买访问权限。
+可以先登记意向，等目标分片有 CPU 配额后再出发。各分片应运行同一版 Bot，GCL 名册可由源分片提供。普通邻房殖民继续使用 `colonyLimit`，两种殖民同时受共享支援预算约束。达到 Spawn 可用且有本地在岗 miner 和 hauler 后，该房间释放支援名额。用 `Colony.expansion(homeRoom)` 查当前优先项、有效上限、已用名额和本片待独立房间；`Colony.runtime().claims.peers` 显示其他分片的名册。各分片控制台的策略各自生效，跨片任务不会自动调整账号 CPU 配额或购买访问权限。
 
 ```js
 // 将这些变量换成实际选定的房间和分片。
@@ -107,7 +115,7 @@ Colony.crossShard()                  // 母房看 order.phase、gate 和 tickets
 Colony.cancelCrossShard(id)          // 在源分片撤回该任务，接收端看到撤回后停止执行
 ```
 
-侦察兵先行。目标分片按源分片公布的 creep 名单恢复角色，即使尚无自有房也能派工。目标房需要有控制器和能源矿，且占领、预定、敌情及访问权限检查通过。目标分片用共享 GCL 账本申请名额；母房收到本轮回执后派出 claimer。实际占领后最多维持两名跨分片 pioneer，由目标房按普通工人调度建造 Spawn。首座 Spawn 可用后母房结束远征，当地接手补员。
+侦察兵先行。目标分片按移交名单恢复角色，并核对目标签收、控制器、能源矿、敌情、访问权限和共享名额。源分片策略变更会重新发布；目的分片在提交占领动作的 tick 再核对最新可读的源策略和本地策略。两边时钟独立，已经由引擎结算的占领无法撤回。占领前收紧策略会暂停申请，释放 GCL 预留。占领后当地工人继续保级、建站。母房遇敌或缺关键岗位优先自保；恢复稳定后，即使策略已经关闭新占领，也可维持一名基础先锋。首座 Spawn 建成后进入 `staffing`，当地采运人员到岗后结束任务。
 
 控制台可能显示 `awaiting_destination`（等待对端回执）、`no_gcl`、`controller_access_required`、`needs_claim_capacity`、`claimer_route_too_long`、`sponsor_paused` 或 `target_threat`。目标分片失联时保留已确认抵达的名单，恢复通讯后重新核对。撤回无法逆转已经结算的占领或孵化。当前实现需要直达目标分片的入口；经第三分片中转和全世界范围搜索 Portal 尚未实现。
 

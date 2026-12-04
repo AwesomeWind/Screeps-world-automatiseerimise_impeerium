@@ -1,5 +1,6 @@
 import { act, amount, free, nearest, approachable } from './logistics.js';
 import { canServe } from './population.js';
+import { portalRules, expansionPriority } from './expansion.js';
 
 const objectives = (room) =>
     room.find(FIND_HOSTILE_STRUCTURES).filter((s) => s.hits > 0 && s.structureType !== STRUCTURE_CONTROLLER);
@@ -69,7 +70,13 @@ export class Expeditions {
             });
             for (const name of candidates.slice(0, limit)) {
                 const id = [home, kind, name].join('/');
-                if (kind === 'colony' && !this.owned.has(name) && !this.claims.authorize(id)) continue;
+                if (kind === 'colony' && !this.owned.has(name)) {
+                    if (!this.claims.supportAvailable(id, ctx.policy.expansionSlots)) {
+                        ctx.summary.expansionBudget = 'support_limit';
+                        continue;
+                    }
+                    if (!this.claims.authorize(id)) continue;
+                }
                 const op = (operations[id] ||= { id, home, kind, target: name, created: Game.time });
                 mark(op, 'active', reason);
                 selected.add(id);
@@ -98,32 +105,73 @@ export class Expeditions {
         const funded = ctx.canInvest || canMaintain;
         // Claiming a new room needs investment approval. Settlers in an already owned
         // room can harvest there and keep working across a dip in their sponsor's reserve.
-        if (ctx.spawns.length && !ctx.hostiles.length && ctx.policy.colonyLimit > 0) {
+        if (ctx.spawns.length && !ctx.hostiles.length) {
             const permitted = (name) => !ctx.policy.colonyTarget || name === ctx.policy.colonyTarget;
+            for (const op of local()) {
+                if (
+                    op.kind === 'colony' &&
+                    op.status === 'active' &&
+                    !this.owned.has(op.target) &&
+                    (!permitted(op.target) || !ctx.policy.colonyLimit || !ctx.policy.expansionSlots)
+                )
+                    mark(op, 'paused', 'claim_policy');
+            }
             const colonies = this.contexts
                 .filter((front) => {
                     const n = front.room.name;
                     return (
                         neighbors.includes(n) &&
                         !front.spawns.length &&
-                        permitted(n) &&
                         !occupied(n, 'colony') &&
                         !front.hostiles.length &&
                         !(intel[n]?.dangerUntil > Game.time) &&
-                        (ctx.policy.colonyTarget === n || operations[[home, 'colony', n].join('/')])
+                        ((ctx.policy.colonyLimit > 0 && ctx.policy.colonyTarget === n) ||
+                            operations[[home, 'colony', n].join('/')])
                     );
                 })
                 .map((front) => front.room.name);
             const others = Object.values(operations).filter(
                 (o) => o.home !== home && o.kind === 'colony' && o.status === 'active'
             );
-            const otherClaims = others.filter((o) => !this.owned.has(o.target)).length +
-                Number(!!this.claims.portalClaim) + this.claims.peerPending();
+            const otherClaims =
+                others.filter((o) => !this.owned.has(o.target)).length +
+                Number(!!this.claims.portalClaim) +
+                this.claims.peerPending();
+            const portal = this.state.portal?.order;
+            const preferPortal =
+                portal?.home === home &&
+                ctx.policy.expansionFocus === 'portal' &&
+                portalRules(ctx.policy, portal.shard, portal.target).claim &&
+                portal.gate &&
+                ['ready', 'scouting'].includes(portal.phase) &&
+                this.claims.supportUsed() + 1 >= ctx.policy.expansionSlots;
+            const preferredRemotes =
+                ctx.policy.expansionFocus === 'remote' ? safe.slice(0, ctx.policy.remoteLimit) : [];
             const newClaims =
-                !funded || !ctx.controllerAccess || ctx.room.energyCapacityAvailable < 650
+                !ctx.policy.colonyLimit ||
+                !ctx.policy.expansionSlots ||
+                !funded ||
+                !ctx.controllerAccess ||
+                ctx.room.energyCapacityAvailable < 650
                     ? []
                     : safe
-                          .filter((n) => n!==this.claims.portalClaim?.target && permitted(n) && !occupied(n, 'colony') && !occupied(n, 'remote'))
+                          .filter(
+                              (n) =>
+                                  n !== this.claims.portalClaim?.target &&
+                                  permitted(n) &&
+                                  !occupied(n, 'colony') &&
+                                  !occupied(n, 'remote')
+                          )
+                          .filter(
+                              (n) =>
+                                  operations[[home, 'colony', n].join('/')]?.status === 'active' ||
+                                  (!preferPortal && !preferredRemotes.includes(n))
+                          )
+                          .sort(
+                              (a, b) =>
+                                  Number(operations[[home, 'colony', b].join('/')]?.status === 'active') -
+                                  Number(operations[[home, 'colony', a].join('/')]?.status === 'active')
+                          )
                           .slice(
                               0,
                               Math.max(
@@ -131,10 +179,16 @@ export class Expeditions {
                                   Game.gcl.level - this.owned.size - this.claims.remoteOwned - otherClaims
                               )
                           );
+            const localLimit = Math.max(0, ctx.policy.colonyLimit - others.length);
+            ctx.localClaimCandidate = localLimit > colonies.length ? newClaims[0] : null;
+            if (ctx.localClaimCandidate) {
+                const id = [home, 'colony', ctx.localClaimCandidate].join('/');
+                ctx.localClaimUsesLastSlot = this.claims.supportUsed(id) + 1 >= ctx.policy.expansionSlots;
+            }
             choose(
                 'colony',
                 [...colonies, ...newClaims],
-                Math.max(0, ctx.policy.colonyLimit - others.length),
+                Math.max(colonies.length, localLimit),
                 'colonization'
             );
         }
@@ -176,9 +230,10 @@ export class Expeditions {
                 if (
                     op.kind === 'colony' &&
                     this.contexts.some((c) => c.room.name === op.target && c.spawns.length)
-                )
-                    mark(op, 'complete', 'spawn_online');
-                else if (
+                ) {
+                    if (this.claims.establishing.includes(op.target)) mark(op, 'active', 'local_staffing');
+                    else mark(op, 'complete', 'independent');
+                } else if (
                     op.kind === 'raid' &&
                     intel[op.target]?.seen === Game.time &&
                     !intel[op.target].objectives
@@ -216,7 +271,7 @@ export class Expeditions {
                             canServe(c, 'pioneer')
                     ).length;
                 }
-                if (ctx.canInvest) {
+                if (ctx.canInvest && ctx.policy.expansionSlots > 0 && ctx.policy.colonyLimit > 0) {
                     if (!support?.workersPresent) need('pioneer', 1, 52, 'first_settler');
                     const bodyProfile = support?.downgradeIn >= 3000 ? 'pioneer_builder' : 'mobile_builder';
                     need('pioneer', 2, 52, 'establish_spawn', { bodyProfile });
@@ -226,11 +281,19 @@ export class Expeditions {
             if (!ctx.canInvest && op.kind !== 'scout') continue;
             if (op.kind === 'scout') need('scout', 1, 34, 'scout_route');
             if (op.kind === 'raid') need('raider', Math.max(1, ctx.policy.defenders), 60, 'raid_force');
-            if (op.kind === 'colony') need('claimer', 1, 48, 'claim_controller');
+            if (op.kind === 'colony')
+                need('claimer', 1, expansionPriority(ctx.policy, 'local', 48), 'claim_controller');
             if (op.kind === 'remote') {
                 for (const source of intel[op.target].sources)
-                    need('prospector', 1, 46, 'remote_source', { source });
-                need('courier', Math.max(1, intel[op.target].sources.length), 47, 'remote_transport');
+                    need('prospector', 1, expansionPriority(ctx.policy, 'remote', 46), 'remote_source', {
+                        source
+                    });
+                need(
+                    'courier',
+                    Math.max(1, intel[op.target].sources.length),
+                    expansionPriority(ctx.policy, 'remote', 47),
+                    'remote_transport'
+                );
                 if (
                     ctx.controllerAccess &&
                     ctx.room.energyCapacityAvailable >= 650 &&
@@ -250,6 +313,18 @@ export class Expeditions {
         const m = creep.memory.colony,
             op = this.state.operations[m.operation];
         const atHome = creep.room.name === ctx.room.name;
+        if (
+            op?.kind === 'colony' &&
+            m.role === 'pioneer' &&
+            creep.room.name === op.target &&
+            creep.room.controller?.my
+        ) {
+            const front = this.contexts.find((c) => c.room.name === op.target);
+            if (front && !front.hostiles.length) {
+                if (front.spawns.length) creep.memory.colony = { role: 'worker', home: op.target };
+                return front.worker(creep);
+            }
+        }
         if (!ctx.controllerAccess && (m.role === 'claimer' || m.role === 'reserver')) {
             if (!atHome) travel(creep, ctx.room.name);
             return;

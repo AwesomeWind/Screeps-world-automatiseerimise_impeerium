@@ -78,9 +78,15 @@ step();
 assert.equal(status().spawn.role, 'hauler');
 assert.equal(p.intent.action, 'upgradeController');
 home.objects[FIND_HOSTILE_CREEPS] = [{ id: 'h', pos: worker.pos }];
+delete p.intent;
+delete p.move;
 step();
 assert.equal(Memory.colony.operations[id].status, 'paused');
-assert.equal(p.move.target.roomName, home.name);
+assert.equal(
+    p.intent.action,
+    'upgradeController',
+    'the settler already in the safe owned room keeps it alive'
+);
 home.objects[FIND_HOSTILE_CREEPS] = [];
 colony.objects[FIND_HOSTILE_CREEPS] = [{ id: 'h2', pos: p.pos }];
 step();
@@ -89,12 +95,18 @@ colony.objects[FIND_HOSTILE_CREEPS] = [];
 Game.time += 60;
 Colony.set('colonyLimit', 0, home.name);
 step();
-assert.equal(Memory.colony.operations[id].status, 'paused');
+assert.equal(Memory.colony.operations[id].status, 'active', 'closing new claims retains existing support');
 Colony.set('colonyLimit', 1, home.name);
 delete Memory.colony.operations[id];
 step();
 assert.equal(Memory.colony.operations[id].status, 'active');
 structure(colony, 'spawn');
+step();
+assert.equal(Memory.colony.operations[id].reason, 'local_staffing');
+for (const role of ['miner', 'hauler'])
+    creep(colony, 'native-' + role, role === 'miner' ? [WORK, MOVE] : [CARRY, MOVE], {
+        colony: { role, home: colony.name }
+    });
 step();
 assert.equal(Memory.colony.operations[id].status, 'complete');
 console.log(

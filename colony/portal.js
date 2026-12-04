@@ -1,4 +1,6 @@
-import { roomName } from './policy.js';
+import { roomName, Strategy } from './policy.js';
+import { portalRules, expansionPriority } from './expansion.js';
+import { canServe } from './population.js';
 import { act } from './logistics.js';
 
 const field = 'colonyPortalV1';
@@ -52,8 +54,13 @@ function crossroads(home) {
 }
 
 export class PortalExpedition {
-    constructor(state, channel) {
+    constructor(
+        state,
+        channel,
+        strategy = new Strategy(state.strategy || { active: 'develop', custom: {}, rooms: {}, overrides: {} })
+    ) {
         this.state = state;
+        this.strategy = strategy;
         this.channel = channel;
         this.shard = Game.shard?.name;
         this.peers = {};
@@ -74,14 +81,20 @@ export class PortalExpedition {
             this.error = 'unreadable_channel';
         }
     }
-    start(home, shard, target, via) {
-        if (!this.channel || !this.shard || shard === this.shard || !(Game.cpu.shardLimits?.[shard] > 0))
-            throw Error('Configure CPU on a different destination shard first');
+    start(home, shard, target = null, via) {
+        if (
+            !this.channel ||
+            !this.shard ||
+            shard === this.shard ||
+            typeof shard !== 'string' ||
+            !/^[a-zA-Z0-9_-]{1,64}$/.test(shard)
+        )
+            throw Error('Specify a different destination shard');
         if (
             !roomName(home) ||
             !Game.rooms[home]?.controller?.my ||
             !Game.rooms[home].find(FIND_MY_SPAWNS).some((spawn) => !spawn.isActive || spawn.isActive()) ||
-            !roomName(target) ||
+            (target !== null && !roomName(target)) ||
             (via != null && !roomName(via))
         )
             throw Error('Invalid home, destination or portal room');
@@ -145,6 +158,7 @@ export class PortalExpedition {
         const order = this.orderFrom(peer);
         const target = Game.rooms[order.target],
             ctrl = target?.controller;
+        const localRules = portalRules(this.strategy.policy(order.target).values, this.shard, order.target);
         const receipt =
             state.inbound?.id === order.id
                 ? state.inbound
@@ -169,7 +183,15 @@ export class PortalExpedition {
                 receipt.walkTicks = Game.time - receipt.landed;
         }
         if (ctrl?.my && receipt.claimAttempt) receipt.claimed = true;
-        if (ctrl?.my && !receipt.claimed) {
+        if (target && crew.some(([c, role]) => role === 'scout' && c.room.name === order.target)) {
+            receipt.observation = {
+                room: order.target,
+                owner: ctrl?.owner?.username || null,
+                sources: target.find(FIND_SOURCES).length,
+                hostiles: target.find(FIND_HOSTILE_CREEPS).length
+            };
+        }
+        if (ctrl?.my && !receipt.claimed && !order.survey) {
             receipt.phase = 'already_owned';
             return;
         }
@@ -177,8 +199,18 @@ export class PortalExpedition {
             receipt.claimed &&
             target?.find(FIND_MY_SPAWNS).some((spawn) => !spawn.isActive || spawn.isActive())
         ) {
-            receipt.phase = 'spawn_online';
+            receipt.phase = claims.establishing.includes(order.target) ? 'staffing' : 'spawn_online';
+            receipt.needsWorker =
+                receipt.phase === 'staffing' &&
+                !target.find(FIND_MY_CREEPS).some((creep) => !creep.spawning && canServe(creep, 'worker'));
         } else if (Game.shard.access === false) receipt.phase = 'controller_access_required';
+        else if (order.survey)
+            receipt.phase =
+                !localRules.scout || !order.policy?.scout
+                    ? 'policy_paused'
+                    : receipt.observation
+                      ? 'survey_only'
+                      : 'scouting';
         else if (
             target &&
             (!ctrl ||
@@ -189,13 +221,21 @@ export class PortalExpedition {
             receipt.phase = 'unsuitable_target';
         else if (target?.find(FIND_HOSTILE_CREEPS).length) receipt.phase = 'target_threat';
         else if (ctrl?.my) receipt.phase = 'building';
-        else if (order.paused) receipt.phase = 'awaiting_sponsor';
+        else if (!localRules.scout || order.policy?.scout !== true) receipt.phase = 'policy_paused';
+        else if (
+            order.policy.localFirst &&
+            target &&
+            crew.some(([creep]) => creep.room.name === order.target)
+        )
+            receipt.phase = 'local_priority';
+        else if (order.paused && order.policy.claim) receipt.phase = 'awaiting_sponsor';
         else if (
             !target ||
             order.hasGate === false ||
             !crew.some(([creep]) => creep.room.name === order.target)
         )
             receipt.phase = 'scouting';
+        else if (!localRules.claim || order.policy.claim !== true) receipt.phase = 'survey_only';
         else {
             const localPending = Object.values(this.state.operations).filter(
                 (op) => op.kind === 'colony' && op.status === 'active' && !claims.owned.has(op.target)
@@ -209,6 +249,8 @@ export class PortalExpedition {
             if (localPending.some((op) => op.target === order.target))
                 receipt.phase = 'local_claim_in_progress';
             else if (free <= 0) receipt.phase = 'no_gcl';
+            else if (!claims.supportAvailable(order.id, Math.min(localRules.slots, order.policy.slots)))
+                receipt.phase = 'support_limit';
             else if (!claims.authorize(order.id)) receipt.phase = claims.error || claims.reason;
             else {
                 claims.portalClaim = { id: order.id, target: order.target };
@@ -227,7 +269,7 @@ export class PortalExpedition {
                 creep.moveTo(new RoomPosition(25, 25, order.target), { range: 15, maxRooms: 1 });
                 continue;
             }
-            if (['scouting', 'ready', 'building'].includes(receipt.phase)) {
+            if (['scouting', 'ready', 'building', 'staffing'].includes(receipt.phase)) {
                 if (creep.room.name !== order.target) travel(creep, order.target);
                 else if (role === 'claimer' && receipt.phase === 'ready' && !ctrl.upgradeBlocked) {
                     if (act(creep, 'claimController', ctrl) === OK) receipt.claimAttempt = Game.time;
@@ -255,13 +297,30 @@ export class PortalExpedition {
             return;
         }
         order.phase = reply?.phase || 'scouting';
+        if (reply?.observation) order.observation = reply.observation;
+        const policy = this.strategy.policy(order.home).values;
+        const rules = portalRules(policy, order.shard, order.target);
+        const supporting = order.phase === 'building' || order.phase === 'staffing';
+        order.localFirst =
+            !supporting &&
+            policy.expansionFocus === 'local' &&
+            !!ctx.localClaimCandidate &&
+            ctx.localClaimUsesLastSlot &&
+            reply?.phase !== 'ready' &&
+            !Object.values(order.tickets).some((t) => t.role === 'claimer');
+        if (!(Game.cpu.shardLimits?.[order.shard] > 0)) {
+            order.phase = 'awaiting_target_cpu';
+            return;
+        }
+        if (!supporting && !rules.scout) {
+            order.phase = 'policy_paused';
+            return;
+        }
+        if (!supporting && !rules.claim && order.phase === 'ready') order.phase = 'survey_only';
         if (
             this.error ||
-            this.state.strategy?.active === 'defense' ||
-            !(Game.cpu.shardLimits?.[order.shard] > 0) ||
             !ctx.controllerAccess ||
-            !cpu.allowNew(ctx.policy) ||
-            !ctx.canInvest ||
+            (supporting ? ctx.summary.health !== 'stable' : !cpu.allowNew(ctx.policy) || !ctx.canInvest) ||
             ctx.hostiles.length
         ) {
             order.phase = this.error || 'sponsor_paused';
@@ -292,13 +351,13 @@ export class PortalExpedition {
                 return;
             }
         }
-        const discover = !order.gate && ['scouting', 'ready', 'building'].includes(order.phase);
+        const discover = !order.gate && ['scouting', 'ready', 'building', 'staffing'].includes(order.phase);
         const role =
             discover || order.phase === 'scouting'
                 ? 'scout'
                 : order.phase === 'ready'
                   ? 'claimer'
-                  : order.phase === 'building'
+                  : order.phase === 'building' || (order.phase === 'staffing' && reply?.needsWorker)
                     ? 'pioneer'
                     : null;
         if (!role) return;
@@ -307,13 +366,28 @@ export class PortalExpedition {
             : Object.entries(order.tickets).filter(
                   ([name, ticket]) => !Game.creeps[name] && ticket.role === role
               ).length;
-        const desired = role === 'pioneer' ? 2 : 1;
+        const desired =
+            role === 'pioneer' &&
+            order.phase === 'building' &&
+            rules.claim &&
+            ctx.canInvest &&
+            cpu.allowNew(ctx.policy)
+                ? 2
+                : 1;
         if (away < desired)
-            ctx.population.need(role, desired - away, role === 'scout' ? 34 : 52, 'portal_expedition', {
-                operation: order.id,
-                portalMission: true,
-                ...(role === 'pioneer' ? { bodyProfile: 'pioneer_builder' } : {})
-            });
+            ctx.population.need(
+                role,
+                desired - away,
+                role === 'scout' ? 34 : expansionPriority(policy, 'portal', 52),
+                'portal_expedition',
+                {
+                    operation: order.id,
+                    portalMission: true,
+                    ...(role === 'pioneer'
+                        ? { bodyProfile: desired === 1 ? 'mobile_builder' : 'pioneer_builder' }
+                        : {})
+                }
+            );
     }
     route(order) {
         if (
@@ -342,12 +416,16 @@ export class PortalExpedition {
                 candidates.push({
                     id: portal.id,
                     room: room.name,
+                    landing: portal.destination.room,
                     x: portal.pos.x,
                     y: portal.pos.y,
                     expires: portal.ticksToDecay == null ? null : Game.time + portal.ticksToDecay,
                     walkTicks: route.length * 50,
                     score:
-                        route.length + Game.map.getRoomLinearDistance(portal.destination.room, order.target)
+                        route.length +
+                        (order.target
+                            ? Game.map.getRoomLinearDistance(portal.destination.room, order.target)
+                            : 0)
                 });
             }
         }
@@ -370,10 +448,14 @@ export class PortalExpedition {
             order.phase === 'awaiting_destination' &&
             assignment.role === 'scout' &&
             order.tickets[creep.name];
-        if (this.error || (!pendingProbe && !['scouting', 'ready', 'building'].includes(order.phase))) return;
+        if (
+            this.error ||
+            (!pendingProbe && !['scouting', 'ready', 'building', 'staffing'].includes(order.phase))
+        )
+            return;
         if (
             (assignment.role === 'claimer' && order.phase !== 'ready') ||
-            (assignment.role === 'pioneer' && order.phase !== 'building')
+            (assignment.role === 'pioneer' && !['building', 'staffing'].includes(order.phase))
         )
             return;
         if (!order.gate) {
@@ -410,16 +492,29 @@ export class PortalExpedition {
                 doc = document(raw),
                 old = doc[field];
             const mission = state.order;
+            const sponsorPolicy = mission && this.strategy.policy(mission.home).values;
+            const policy = mission && portalRules(sponsorPolicy, mission.shard, mission.target);
+            if (mission?.localFirst && policy.claim && sponsorPolicy.expansionFocus === 'local') {
+                policy.claim = false;
+                policy.localFirst = true;
+            }
             const order = mission
                 ? {
                       id: mission.id,
                       shard: mission.shard,
                       hasGate: !!mission.gate,
-                      target: mission.target,
+                      target: mission.target || mission.gate?.landing || null,
+                      survey: !mission.target,
                       tickets: mission.tickets,
-                      paused: ['sponsor_paused', 'claimer_route_too_long', 'needs_claim_capacity'].includes(
-                          mission.phase
-                      )
+                      policy,
+                      paused:
+                          !policy.claim ||
+                          [
+                              'awaiting_target_cpu',
+                              'sponsor_paused',
+                              'claimer_route_too_long',
+                              'needs_claim_capacity'
+                          ].includes(mission.phase)
                   }
                 : null;
             const at = old && Date.now() - old.at < 30000 ? old.at : Date.now();

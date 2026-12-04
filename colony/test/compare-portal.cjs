@@ -24,12 +24,13 @@ function next(child, request) {
 async function run() {
     const worlds = [worker('portal-source'), worker('portal-target')];
     const evidence = { crossed: {} };
+    const trial = process.env.EXPANSION_TRIAL;
     try {
         await Promise.all(worlds.map((w) => next(w)));
         let frames = ['', ''],
             arrivals = [];
         let delayed, cancelAt;
-        for (let tick = 1; tick <= 6500; tick++) {
+        for (let tick = 1; tick <= (trial === 'after' ? 14000 : 6500); tick++) {
             const blackout = process.env.PORTAL_TEST_GAP && tick >= 600 && tick < 680;
             if (delayed && tick === cancelAt + 8) {
                 arrivals = delayed.map((x) => ({ ...x, ttl: x.ttl - 8 }));
@@ -41,7 +42,12 @@ async function run() {
                         tick,
                         frame: blackout ? '' : frames[1 - i],
                         arrivals: i ? arrivals : [],
-                        cancel: !i && tick === cancelAt
+                        cancel: !i && tick === cancelAt && !trial,
+                        retreat:
+                            (((trial === 'before' && !i) || (trial === 'receiver' && i)) &&
+                                tick === cancelAt) ||
+                            (trial === 'after' && tick === evidence.claim + 1),
+                        resume: ((trial === 'before' && !i) || (trial === 'receiver' && i)) && tick === 180
                     })
                 )
             );
@@ -49,7 +55,7 @@ async function run() {
             arrivals = a.departures;
             for (const x of arrivals) (evidence.crossed[x.unit.name.split('-')[0]] ||= []).push(tick);
             if (
-                process.env.PORTAL_TEST_BLOCK === 'cancel' &&
+                (process.env.PORTAL_TEST_BLOCK === 'cancel' || ['before', 'receiver'].includes(trial)) &&
                 !cancelAt &&
                 arrivals.some((x) => x.unit.name.startsWith('claimer-'))
             ) {
@@ -86,6 +92,71 @@ async function run() {
             if (!b.owned && b.arrived.length) evidence.zeroRoomArrival ??= tick;
             if (b.phase === 'ready') evidence.authorized ??= tick;
             if (b.owned) evidence.claim ??= tick;
+            if (['before', 'receiver'].includes(trial)) {
+                if (tick >= 64 && tick < 180) {
+                    assert.equal((trial === 'before' ? a : b).strategy, 'winter');
+                    assert.ok(!b.owned && !b.claims.pending.length);
+                    if (b.arrived.some((n) => n.startsWith('claimer-')) && b.phase === 'policy_paused')
+                        evidence.lateHeld ??= tick;
+                }
+                if (b.owned && tick > 180) {
+                    assert.ok(evidence.lateHeld);
+                    assert.equal(evidence.crossed.claimer.length, 1);
+                    console.log(JSON.stringify({ ...evidence, resumedClaim: tick }));
+                    return;
+                }
+            }
+            if (trial === 'after' && tick > evidence.claim + 3) {
+                assert.equal(a.strategy, 'winter');
+                assert.equal(b.strategy, 'winter');
+                assert.ok(b.owned);
+            }
+            if (['contest', 'portal-first'].includes(trial)) {
+                assert.ok(
+                    a.claims.supportUsed <= 1 && (!b.claims || b.claims.supportUsed <= 1),
+                    'combined support overbooked'
+                );
+                if (a.localColony === 'active') evidence.localFirst ??= tick;
+                if (
+                    b.phase === 'support_limit' &&
+                    (a.localColony === 'active' || a.claims.establishing.includes('W1N2'))
+                )
+                    evidence.waited ??= tick;
+                if (a.claims.establishing.includes('W1N2')) evidence.establishing ??= tick;
+                if (a.neighborSpawn && a.claims.establishing.includes('W1N2'))
+                    evidence.spawnStillFunded ??= tick;
+                if (b.owned) {
+                    if (trial === 'contest')
+                        assert.ok(
+                            evidence.localFirst &&
+                                evidence.waited &&
+                                evidence.establishing &&
+                                evidence.spawnStillFunded,
+                            JSON.stringify(evidence)
+                        );
+                    else assert.ok(!evidence.localFirst && !evidence.establishing);
+                    assert.ok(!a.claims.establishing.includes('W1N2'));
+                    console.log(JSON.stringify({ ...evidence, nextClaim: tick }));
+                    return;
+                }
+            }
+            if (trial === 'two-slots') {
+                assert.ok(a.claims.supportUsed <= 2 && (!b.claims || b.claims.supportUsed <= 2));
+                if (b.owned && a.claims.establishing.includes('W1N2') && a.claims.supportUsed === 2) {
+                    assert.ok(b.claims.establishing.includes('W2N2'));
+                    console.log(
+                        JSON.stringify({ ...evidence, simultaneous: tick, used: a.claims.supportUsed })
+                    );
+                    return;
+                }
+            }
+            if (['survey', 'landing'].includes(trial) && tick === 200) {
+                assert.ok(a.survey?.room === 'W2N2' && a.survey.sources > 0);
+                assert.ok(!b.owned && b.phase === 'survey_only' && !b.claims.pending.length);
+                assert.deepEqual(Object.keys(evidence.crossed), ['scout']);
+                console.log(JSON.stringify({ trial, tick, observation: a.survey, ...evidence }));
+                return;
+            }
             if (b.site > 0) evidence.build ??= tick;
             if (b.spawn) evidence.spawn ??= tick;
             if (b.phase === 'peer_unavailable') evidence.paused ??= tick;

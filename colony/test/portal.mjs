@@ -36,6 +36,14 @@ Colony.cancelCrossShard(id);
 Game.time++;
 loop();
 assert.equal(JSON.parse(documents.east).colonyPortalV1.order, null);
+Game.cpu.shardLimits.west = 0;
+const survey = Colony.startCrossShard(home.name, 'west');
+Game.time++;
+loop();
+assert.equal(Colony.crossShard().order.phase, 'awaiting_target_cpu', 'record intent without allocating CPU');
+assert.equal(JSON.parse(documents.east).colonyPortalV1.order.policy.claim, false);
+Colony.cancelCrossShard(survey);
+Game.cpu.shardLimits.west = 10;
 assert.ok(JSON.parse(documents.east).colonyClaimsV1);
 const ledger = new ClaimLedger(Memory.colony, new Set([home.name]), new ShardChannel(InterShardMemory));
 ledger.channel.setLocal(JSON.stringify({ ...JSON.parse(documents.east), concurrent: 1 }));
@@ -49,7 +57,14 @@ const s = {
     portal: { inbound: { id: 'm', origin: 'east', claimed: true, phase: 'building' } }
 };
 const receiver = () => new PortalExpedition(s, new ShardChannel(InterShardMemory));
-const order = { id: 'm', home: 'W1N1', shard: 'west', target: 'W2N2', tickets: {} };
+const order = {
+    id: 'm',
+    home: 'W1N1',
+    shard: 'west',
+    target: 'W2N2',
+    tickets: {},
+    policy: { scout: true, claim: true, slots: 1 }
+};
 const frame = (at, order) => {
     documents.east = JSON.stringify({ colonyPortalV1: { at, order } });
 };
@@ -65,7 +80,13 @@ const claimed = creep(front, 'cl', [CLAIM, MOVE]);
 claimed.memory = {};
 order.tickets.cl = { role: 'claimer' };
 frame(Date.now(), order);
-const limits = { owned: new Set(), remoteOwned: Game.gcl.level, peerPending: () => 0, authorize: () => true };
+const limits = {
+    owned: new Set(),
+    remoteOwned: Game.gcl.level,
+    peerPending: () => 0,
+    authorize: () => true,
+    supportAvailable: () => true
+};
 receiver().receive(limits);
 assert.equal(s.portal.inbound.phase, 'no_gcl');
 assert.notEqual(claimed.intent?.action, 'claimController');

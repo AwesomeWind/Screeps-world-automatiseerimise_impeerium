@@ -19,10 +19,7 @@ export function loop() {
     const strategy = new Strategy(state.strategy);
     global.Colony = {
         policy: (room) => strategy.policy(room),
-        set: (key, value, room) => strategy.set(key, value, room),
-        clear: (key, room) => strategy.clear(key, room),
         save: (name) => strategy.save(name),
-        use: (name) => strategy.use(name),
         status: (room) => state.rooms[room]?.summary,
         runtime: () => ({
             shard: Game.shard?.name,
@@ -36,7 +33,29 @@ export function loop() {
     const names = rooms.map((room) => room.name);
     const channel = typeof InterShardMemory === 'undefined' ? null : new ShardChannel(InterShardMemory);
     const claims = cpu.measure('claims', () => new ClaimLedger(state, new Set(names), channel));
-    const portal = new PortalExpedition(state, channel);
+    const portal = new PortalExpedition(state, channel, strategy);
+    // Console changes may arrive after the normal loop has published this tick's order.
+    for (const action of ['set', 'clear', 'use']) {
+        global.Colony[action] = (...args) => {
+            const result = strategy[action](...args);
+            if (state.portal?.order) portal.publish();
+            return result;
+        };
+    }
+    global.Colony.expansion = (room) => {
+        const { values } = strategy.policy(room);
+        return {
+            focus: values.expansionFocus,
+            slots: values.expansionSlots,
+            used: claims.supportUsed(),
+            establishing: claims.establishing,
+            localLimit: values.colonyLimit,
+            remoteLimit: values.remoteLimit,
+            portalMode: values.portalMode,
+            portalShard: values.portalShard,
+            portalRoom: values.portalRoom
+        };
+    };
     global.Colony.crossShard = () => portal.status();
     global.Colony.startCrossShard = (...args) => portal.start(...args);
     global.Colony.cancelCrossShard = (id) => {

@@ -2,6 +2,11 @@ const defaults = {
     remoteLimit: 0,
     colonyLimit: 0,
     colonyTarget: '',
+    expansionSlots: 1,
+    expansionFocus: 'local',
+    portalMode: 'named',
+    portalShard: '',
+    portalRoom: '',
     raidLimit: 0,
     scout: true,
     reserveEnergy: 12000,
@@ -19,11 +24,13 @@ const defaults = {
     energyPrice: 0.05,
     cpuFloor: 1500
 };
+const defensiveEconomy = { defenders: 3, buildSites: 1, industry: false, trade: false, fortifyEarly: true };
+const defensiveExpansion = { expansionSlots: 0, portalMode: 'off' };
 const presets = {
     develop: {},
     expand: { remoteLimit: 2, colonyLimit: 1, workers: 4 },
     invade: { raidLimit: 1, defenders: 2, reserveEnergy: 20000 },
-    defense: { defenders: 3, buildSites: 1, industry: false, trade: false, fortifyEarly: true }
+    defense: { ...defensiveEconomy, ...defensiveExpansion }
 };
 const has = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
 const roomName = (name) => typeof name === 'string' && /^[WE]\d+[NS]\d+$/.test(name);
@@ -42,6 +49,13 @@ function check(key, value) {
         throw Error('Unknown reaction');
     if (key === 'commodity' && !has(COMMODITIES, value)) throw Error('Unknown commodity');
     if (key === 'colonyTarget' && value && !roomName(value)) throw Error('Invalid colony target');
+    if (key === 'portalRoom' && value && !roomName(value)) throw Error('Invalid portal destination room');
+    if (key === 'portalShard' && value && !/^[a-zA-Z0-9_-]{1,64}$/.test(value))
+        throw Error('Invalid portal shard');
+    if (key === 'portalMode' && !['off', 'survey', 'named'].includes(value))
+        throw Error('Invalid portal mode');
+    if (key === 'expansionFocus' && !['local', 'remote', 'portal'].includes(value))
+        throw Error('Invalid expansion focus');
 }
 
 export class Strategy {
@@ -50,8 +64,15 @@ export class Strategy {
     }
     policy(room) {
         const { active, custom, overrides, rooms } = this.state;
+        const saved = custom[active];
+        // Old saved presets contain the full effective policy but predate the portal fields.
+        const legacyDefense =
+            saved &&
+            !has(saved, 'portalMode') &&
+            Object.entries(defensiveEconomy).every(([key, value]) => saved[key] === value);
         const layers = [
             ['default', defaults],
+            ...(legacyDefense ? [[active, defensiveExpansion]] : []),
             [active, custom[active] || presets[active]],
             ['empire', overrides],
             ['room', rooms[room]]

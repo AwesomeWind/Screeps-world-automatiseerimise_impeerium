@@ -1,6 +1,7 @@
 // Each shard writes only its own InterShardMemory. A request needs a matching reply
 // from every running peer. Lamport order breaks simultaneous requests without relying
 // on Game.time (different shard clocks). Holding the grant spans spawn and travel.
+import { establishingRooms } from './expansion.js';
 const FIELD = 'colonyClaimsV1';
 const validCount = (n) => Number.isSafeInteger(n) && n >= 0;
 const plain = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -16,6 +17,7 @@ function unpack(raw) {
             !validCount(v.clock) ||
             !strings(v.owned) ||
             !strings(v.pending) ||
+            (v.establishing !== undefined && !strings(v.establishing)) ||
             !plain(v.replies) ||
             !strings(v.members) ||
             (v.census !== null && !validCensus(v.census)) ||
@@ -35,6 +37,8 @@ export class ClaimLedger {
     constructor(state, owned, channel) {
         this.channel = channel;
         this.owned = owned;
+        this.operations = state.operations || {};
+        this.establishing = establishingRooms(state, owned);
         this.remoteOwned = 0;
         this.peers = {};
         this.voters = [];
@@ -59,6 +63,7 @@ export class ClaimLedger {
             this.lastRaw = raw;
             this.local = v || { clock: 0, replies: {}, pending: [], request: null, seenAt: 0 };
             this.local.owned = [...owned].sort();
+            this.local.establishing = this.establishing;
             this.local.census = validCensus(seed) ? seed : null;
             const censuses = this.local.census ? [this.local.census] : [];
             const missing = [];
@@ -146,7 +151,8 @@ export class ClaimLedger {
         this.pending = Object.values(operations)
             .filter((o) => o.kind === 'colony' && o.status === 'active' && !this.owned.has(o.target))
             .map((o) => o.id)
-            .concat(this.portalClaim ? [this.portalClaim.id] : []).sort();
+            .concat(this.portalClaim ? [this.portalClaim.id] : [])
+            .sort();
         if (!this.local) return;
         this.local.pending = this.pending;
         if (!this.requested || (this.local.request?.held && !this.local.pending.length))
@@ -162,6 +168,31 @@ export class ClaimLedger {
     peerPending() {
         return Object.values(this.peers).reduce((sum, p) => sum + p.pending.length, 0);
     }
+    supportUsed(except) {
+        const local = Object.values(this.operations).filter(
+            (op) =>
+                op.kind === 'colony' &&
+                op.status === 'active' &&
+                !this.owned.has(op.target) &&
+                op.id !== except
+        ).length;
+        const incoming = Number(!!this.portalClaim && this.portalClaim.id !== except);
+        return (
+            local +
+            incoming +
+            this.establishing.length +
+            Object.values(this.peers).reduce(
+                (sum, peer) => sum + peer.pending.length + (peer.establishing?.length || 0),
+                0
+            )
+        );
+    }
+    supportAvailable(id, limit) {
+        return (
+            this.supportUsed(id) < limit &&
+            !this.voters.some((peer) => this.peers[peer] && !Array.isArray(this.peers[peer].establishing))
+        );
+    }
     status() {
         const otherPending = this.peerPending();
         const free = this.error
@@ -175,11 +206,18 @@ export class ClaimLedger {
             free,
             localOwned: this.owned.size,
             remoteOwned: this.remoteOwned,
+            supportUsed: this.supportUsed(),
+            establishing: this.establishing,
             pending: this.pending,
             peers: Object.fromEntries(
                 Object.entries(this.peers).map(([n, p]) => [
                     n,
-                    { owned: p.owned, pending: p.pending, seenAt: p.seenAt }
+                    {
+                        owned: p.owned,
+                        pending: p.pending,
+                        establishing: p.establishing || [],
+                        seenAt: p.seenAt
+                    }
                 ])
             )
         };

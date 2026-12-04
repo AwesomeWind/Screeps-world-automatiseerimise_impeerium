@@ -208,6 +208,8 @@ assert.deepEqual(JSON.parse(mailbox.east).otherPlugin, { keep: 1 });
 // Increase GCL. Offline/stale replies must not allow the waiting shard to claim even
 // though it now knows there is capacity. A fresh peer round lets it proceed.
 a.game.gcl.level = b.game.gcl.level = 4;
+// The newly owned room still occupies a support slot; open a second one for this GCL handshake test.
+loser.mem.colony.strategy.overrides.expansionSlots = 2;
 current = loser.name;
 tick(loser);
 Object.assign(mailbox, writes);

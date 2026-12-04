@@ -23,10 +23,12 @@ exports.run = async function (server, bot, room, mode) {
     const own = { user: bot.id, hits: 5000, hitsMax: 5000 };
     const offset = source ? 2000 : 1;
     const distant = process.env.PORTAL_TEST_ROUTE === 'travel';
+    const twoSlots = process.env.EXPANSION_TRIAL === 'two-slots';
+    const contest = source && ['contest', 'portal-first', 'two-slots'].includes(process.env.EXPANSION_TRIAL);
     const gateRoom = distant ? 'W1N2' : 'W1N1',
         landing = distant ? 'W2N3' : 'W2N2';
-    if (distant) {
-        const neighbor = source ? gateRoom : landing;
+    if (distant || contest) {
+        const neighbor = contest ? 'W1N2' : source ? gateRoom : landing;
         await world.addRoom(neighbor);
         for (const [name, exit] of [
             [room, 0],
@@ -91,6 +93,26 @@ exports.run = async function (server, bot, room, mode) {
             });
             memories[role] = { colony: { role, home: room } };
         }
+        if (contest) {
+            await world.addRoomObject('W1N2', 'controller', 22, 38, { level: 0 });
+            await world.addRoomObject('W1N2', 'source', 23, 42, {
+                energy: 3000,
+                energyCapacity: 3000,
+                ticksToRegeneration: 300
+            });
+            await world.addRoomObject('W1N2', 'creep', 25, 40, {
+                user: bot.id,
+                name: 'observer',
+                body: [{ type: 'move', hits: 100 }],
+                hits: 100,
+                hitsMax: 100,
+                ageTime: offset + 1400,
+                store: {},
+                storeCapacity: 0,
+                fatigue: 0
+            });
+            memories.observer = { colony: { role: 'scout', home: room } };
+        }
     } else {
         await db.users.update({ _id: bot.id }, { $set: { rooms: [] } });
         await objects.removeWhere({ room, type: 'spawn' });
@@ -118,7 +140,21 @@ exports.run = async function (server, bot, room, mode) {
                                   remoteLimit: 0,
                                   trade: false,
                                   industry: false,
-                                  workers: 2
+                                  workers: 2,
+                                  ...(contest
+                                      ? {
+                                            colonyLimit: 1,
+                                            expansionSlots: twoSlots ? 2 : 1,
+                                            colonyTarget: 'W1N2',
+                                            expansionFocus:
+                                                process.env.EXPANSION_TRIAL === 'portal-first'
+                                                    ? 'portal'
+                                                    : 'local'
+                                        }
+                                      : {}),
+                                  ...(process.env.EXPANSION_TRIAL === 'survey'
+                                      ? { portalMode: 'survey' }
+                                      : {})
                               }
                           }
                       }
@@ -167,12 +203,21 @@ exports.run = async function (server, bot, room, mode) {
                 }
                 if (source && msg.cancel)
                     await bot.console('Colony.cancelCrossShard(Colony.crossShard().order.id)');
+                if (!source && twoSlots && arrivals.some(({ unit }) => unit.name.startsWith('scout-')))
+                    await bot.console('Colony.set("expansionSlots",2)');
+                if (msg.retreat)
+                    await bot.console('Colony.use("defense");Colony.save("winter");Colony.use("winter")');
+                if (msg.resume) await bot.console('Colony.use("develop")');
                 await server.tick();
                 if (source && tick === 1)
                     await bot.console(
-                        distant
-                            ? 'Colony.startCrossShard("W1N1","west","W2N2",' + JSON.stringify(gateRoom) + ')'
-                            : 'Colony.startCrossShard("W1N1","west","W2N2")'
+                        process.env.EXPANSION_TRIAL === 'landing'
+                            ? 'Colony.startCrossShard("W1N1","west")'
+                            : distant
+                              ? 'Colony.startCrossShard("W1N1","west","W2N2",' +
+                                JSON.stringify(gateRoom) +
+                                ')'
+                              : 'Colony.startCrossShard("W1N1","west","W2N2")'
                     );
                 const state = JSON.parse(await bot.memory);
                 const data = await world.roomObjects(room);
@@ -205,6 +250,11 @@ exports.run = async function (server, bot, room, mode) {
                     phase: state.colony?.portal?.inbound?.phase || state.colony?.portal?.order?.phase,
                     finished: state.colony?.portal?.last?.status,
                     claims: state.colony?.claimStatus,
+                    localColony: contest ? state.colony?.operations?.['W1N1/colony/W1N2']?.status : undefined,
+                    neighborSpawn:
+                        contest && !!(await objects.findOne({ room: 'W1N2', type: 'spawn', user: bot.id })),
+                    survey: state.colony?.portal?.order?.observation,
+                    strategy: state.colony?.strategy?.active,
                     site: data.find((o) => o.type === 'constructionSite' && o.structureType === 'spawn')
                         ?.progress,
                     newResidents: local.map((c) => c.name),

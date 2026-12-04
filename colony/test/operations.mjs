@@ -120,6 +120,13 @@ assert.equal(pioneer.intent.args[0], spawnSite);
 structure(neighbor, 'spawn');
 Game.time++;
 loop();
+assert.equal(colony.reason, 'local_staffing');
+for (const role of ['miner', 'hauler'])
+    creep(neighbor, 'native-' + role, role === 'miner' ? [WORK, MOVE] : [CARRY, MOVE], {
+        colony: { role, home: neighbor.name }
+    });
+Game.time++;
+loop();
 assert.equal(colony.status, 'complete');
 const hostile = room('W2N1', 4, false);
 hostile.controller.owner = { username: 'enemy' };
@@ -214,6 +221,13 @@ assert.ok(
     operations().some((o) => o.target === destination.name && o.kind === 'colony' && o.status === 'active')
 );
 structure(destination, 'spawn');
+Game.time++;
+loop();
+assert.equal(Colony.expansion(base.name).used, 1);
+for (const role of ['miner', 'hauler'])
+    creep(destination, 'local-' + role, role === 'miner' ? [WORK, MOVE] : [CARRY, MOVE], {
+        colony: { role, home: destination.name }
+    });
 Game.time++;
 loop();
 assert.equal(
