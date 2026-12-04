@@ -45,6 +45,8 @@ Colony.boost('worker-name', 'LH') // 给有相应身体部件的 creep 登记 bo
 
 ## 游戏行为
 
+- 冲 RCL 3 时，和平的 RCL 2 房间已建齐本级 Extension、各能源点有矿工、采运稳定，且至少有两名本地 worker 和两名 hauler，才会指定一名驻点升级工。Spawn、Container 或 Extension 的必要施工、敌情和核心岗位缺失均会暂停专岗。驻点工人可用部分载荷升级，运输工可在它耗尽能量前到位，并向控制器附近缺能的工人交付。补给中断时工人限时等待后恢复自行取能。升到 RCL 3 后回到常规调度。`Colony.status(room).progression` 可查看当前升级工、供给者和驻点实测计数。
+
 - 有可用 Storage 的 RCL 5+ 房间接管现有 Link。仓旁相邻且有交接位的接收 Link 与能源矿旁有共同站位的发送 Link 配对。发送端积攒一批能量后按冷却及接收容量发送；轮到仓旁值守的 hauler 把接收端能量送入 Storage。矿物仍走容器运输。蓝图仅在还有 RCL 名额且交接位可达时增加新 Link，已有建筑保留。
 - `Colony.status(room).links` 显示接收端及覆盖、未覆盖的能源点。能量统计窗口 `energyFlow.lastWindow.links` 的 `sent` 按能源点记录已结算发送量，`received` 扣除逐笔损耗，`stored` 按实际从接收端取出、转入仓储的能量记账。上个完整窗口内有稳定入仓后才折算长途运力；仍保留仓旁操作和未覆盖矿点的运输岗位。
 - 单个普通自有能源矿的稳定采量按容量、刷新周期及 WORK 采集能力计算。主房目前的目标为 5 WORK。较弱矿工占据唯一工作格时，接班者到达后可与其换位，前任转为工人。健康的新房工人在较长补给路线上使用满载平地机动身体；有实际供能、工程和孵化预算的成熟房可配一名重施工工人，其余普通岗位及救急工人沿用轻型模板。孵化决策摘要含实际选择的 `bodyProfile` 与 `bodyCost`。
@@ -173,6 +175,8 @@ node --no-node-snapshot colony/test/private-server.cjs market-reserve
 `pioneer-build` 从相同平地地图、母房库存和零工程进度开始，直到引擎生成首座 Spawn。运行时可在场景名后传入另一份构建文件路径，比较首次到场、首次施工、完工时间和母房运输岗位空缺 tick。
 
 ### 从官方房间取样并在私服重放
+
+从 RCL 2 起点运行 `node colony/test/compare-rcl3.cjs <snapshot.json> <升级策略改动前的基线包>` 可并行比较两份代码到达 RCL 3 的实际耗时。两个世界都由游戏引擎自然结算至升级，结果写入快照目录下的 `rcl3-baseline-report.json` 和 `rcl3-candidate-report.json`。这些报告的累计产量覆盖各自到达 RCL 3 的时段。
 
 在仓库根目录运行 `node colony/test/capture-shard3.cjs`，使用现有本地凭据只读采集 W49N41、W49N42 的地形、实体、相关 Bot 记忆、GCL 和 CPU 配额。输出的 `build/colony/replica-<tick>/` 含快照与对应线上包。两次时间读取标明取样窗口。
 

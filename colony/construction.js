@@ -166,6 +166,8 @@ export class Construction {
             return null;
         const workers = ctx.residents('worker').filter((w) => w.room.name === ctx.room.name);
         if (workers.length < 2) return null;
+        const builders = workers.filter((w) => w !== ctx.early?.worker);
+        if (!builders.length) return null;
         const sites = ctx.sites.filter((x) => x.structureType === STRUCTURE_ROAD);
         // Finish one inherited site if it occupies the last construction slot.
         const site =
@@ -176,12 +178,12 @@ export class Construction {
             if ((s.allowance || 0) < site.progressTotal - site.progress) return null;
             s.committed = site.id;
         }
-        if (s.site !== site.id || !workers.some((w) => w.name === s.builder)) {
+        if (s.site !== site.id || !builders.some((w) => w.name === s.builder)) {
             s.builder =
                 nearest(
                     site,
-                    workers.filter((w) => amount(w) > 0)
-                )?.name || nearest(site, workers)?.name;
+                    builders.filter((w) => amount(w) > 0)
+                )?.name || nearest(site, builders)?.name;
             s.site = site.id;
         }
         ctx.summary.workerRoads.builder = s.builder;

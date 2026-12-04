@@ -9,6 +9,11 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         { db, env } = server.common.storage;
     const names = Object.keys(snap.rooms),
         home = names[0];
+    const knownCreeps = new Set(
+        Object.values(snap.rooms).flatMap((r) =>
+            r.objects.filter((o) => o.type === 'creep').map((o) => o._id)
+        )
+    );
     for (const n of names) {
         await world.addRoom(n);
         await world.setTerrain(n, TerrainMatrix.unserialize(snap.rooms[n].terrain));
@@ -33,7 +38,10 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         weakMiner.body = ['work', 'work', 'carry', 'move'].map((type) => ({ type, hits: 100 }));
         Object.assign(weakMiner, { hits: 400, hitsMax: 400, storeCapacity: 50, ageTime: snap.end + 1200 });
         weakMiner.store.energy = Math.min(50, weakMiner.store.energy || 0);
-    } else assert.ok(!variant, 'Unknown replica variant');
+    } else assert.ok(!variant || variant === 'rcl3', 'Unknown replica variant');
+    const target = names[1],
+        race = variant === 'rcl3';
+    if (race) assert.equal(snap.rooms[target].objects.find((o) => o.type === 'controller').level, 2);
     await world.addRoomObject(home, 'controller', first.x, first.y, { level: 0 });
     const bot = await world.addBot({
         username: 'replica',
@@ -66,6 +74,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
             build: 0,
             upgrade: 0,
             repairEnergy: 0,
+            spawnEnergy: 0,
             workers: {},
             sourceHarvest: {},
             sourceUnstaffed: {},
@@ -96,6 +105,10 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
     const C = server.common.configManager.config.common.constants,
         cargo = new Map(),
         start = performance.now();
+    let milestone = null,
+        workerTicks = 0,
+        upgradeWorkerTicks = 0;
+    let finalUpgraders = [];
     for (let i = 1; i <= ticks; i++) {
         await server.tick();
         // Sample both rooms in two RPCs after settlement. Static structures need no per-tick reread.
@@ -113,7 +126,23 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
                 m = metrics[n],
                 ctrl = objects.find((o) => o.type === 'controller');
             assert.equal(ctrl?.user, bot.id, 'lost room ' + n);
+            if (race && n === target) {
+                assert.ok(ctrl.level >= 2, 'controller downgraded');
+                if (ctrl.level >= 3) milestone = i;
+                if (milestone)
+                    finalUpgraders = JSON.parse(raw || '[]')
+                        .filter((e) => e.event === C.EVENT_UPGRADE_CONTROLLER)
+                        .map((e) => e.objectId);
+            }
             const units = objects.filter((o) => o.type === 'creep' && !o.spawning && o.user === bot.id);
+            if (race)
+                for (const u of objects) {
+                    if (u.type !== 'creep' || !u.spawning || u.user !== bot.id || knownCreeps.has(u._id))
+                        continue;
+                    knownCreeps.add(u._id);
+                    m.spawnEnergy += u.body.reduce((n, p) => n + C.BODYPART_COST[p.type], 0);
+                }
+            if (race && n === target) workerTicks += units.filter((u) => u.name.startsWith('worker-')).length;
             const sources = objects.filter((o) => o.type === 'source');
             const near = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) <= 1;
             for (const src of sources)
@@ -166,6 +195,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
                 }
                 if (e.event === C.EVENT_UPGRADE_CONTROLLER) {
                     m.upgrade += v;
+                    if (race && n === target && w) upgradeWorkerTicks++;
                     if (w) w.upgrade += v;
                 }
                 if (e.event === C.EVENT_REPAIR) {
@@ -187,16 +217,18 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
                     cargo.set(a._id, cargo.get(a._id) - tagged);
                 }
             }
-            if (i === ticks) m.storageEnd = objects.find((o) => o.type === 'storage')?.store.energy || 0;
+            if (i === ticks || race)
+                m.storageEnd = objects.find((o) => o.type === 'storage')?.store.energy || 0;
         }
-        if (i % 100 === 0)
+        if (i % 100 === 0 || milestone)
             assert.deepEqual(
                 (await bot.newNotifications).filter((n) => /Error:|timed out/.test(n.message)),
                 []
             );
+        if (milestone) break;
     }
     const elapsed = (performance.now() - start) / 1000;
-    if (variant) {
+    if (variant === 'weak-miner') {
         if (!handover.fed) {
             const mem = JSON.parse(await bot.memory),
                 base = await world.roomObjects(home);
@@ -217,13 +249,26 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         );
         console.log(JSON.stringify(handover));
     }
+    if (race) assert.ok(milestone, 'RCL3 deadline not reached within ' + ticks + ' ticks');
     const state = JSON.parse(await bot.memory).colony;
+    const station = state.rooms[target].earlyUpgrade;
     for (const n of names) metrics[n].links = state.rooms[n].summary.links;
     const result = {
         from: snap.end,
-        ticks,
+        ticks: milestone || ticks,
+        ...(race
+            ? {
+                  milestone,
+                  workerTicks,
+                  upgradeWorkerTicks,
+                  station: station?.stats && {
+                      ...station.stats,
+                      upgraded: station.stats.upgraded + Number(finalUpgraders.includes(station.workerId))
+                  }
+              }
+            : {}),
         elapsed,
-        tps: ticks / elapsed,
+        tps: (milestone || ticks) / elapsed,
         metrics,
         cpu: state.cpuHistory.summary
     };
@@ -231,7 +276,8 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         fs.writeFileSync(process.env.REPLICA_RESULT, JSON.stringify(result, null, 2));
     console.log(
         JSON.stringify({
-            ticks,
+            ticks: result.ticks,
+            ...(race ? { milestone, workerTicks, upgradeWorkerTicks } : {}),
             tps: result.tps,
             rooms: names.map((n) => [
                 n,

@@ -119,6 +119,14 @@ export class EnergyFlow {
         if (!room.getEventLog) return;
         const w = this.state.window;
         for (const e of room.getEventLog()) {
+            const station = this.ctx.memory.earlyUpgrade;
+            if (
+                station?.workerId &&
+                station.tick === Game.time - 1 &&
+                e.event === EVENT_UPGRADE_CONTROLLER &&
+                e.objectId === station.workerId
+            )
+                station.stats.upgraded++;
             if (this.ctx.roads && e.event !== EVENT_TRANSFER) this.ctx.roads.settle(e);
             if (e.event !== EVENT_TRANSFER || e.data.resourceType !== RESOURCE_ENERGY) continue;
             this.ctx.links?.settle(e, w);

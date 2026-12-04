@@ -5,6 +5,7 @@ import { WorkerRoads } from './worker-roads.js';
 import { Construction } from './construction.js';
 import { NewRoomUpkeep } from './upkeep.js';
 import { EnergyLinks } from './links.js';
+import { earlyUpgrade } from './early-upgrade.js';
 
 export class RoomEconomy {
     constructor(room, members, policy, memory, controllerAccess) {
@@ -37,6 +38,7 @@ export class RoomEconomy {
         this.roads?.closeWindow();
         if (!controllerAccess) this.summary.controllerBlock = 'controller_access_required';
         this.assess();
+        this.early = earlyUpgrade(this);
         if (!this.spawns.length) {
             const site = this.sites.find((s) => s.structureType === STRUCTURE_SPAWN);
             const present = room
@@ -301,7 +303,15 @@ export class RoomEconomy {
             if (!stores.length && !amount(creep) && !free(creep, RESOURCE_ENERGY)) return creep.drop(mineral);
             if (!amount(creep) && !free(creep, RESOURCE_ENERGY)) return;
         }
-        if (!amount(creep)) mem.working = false;
+        const stationed = this.early?.worker === creep;
+        if (this.early?.canWorkHere(creep) && amount(creep)) {
+            mem.working = true;
+            delete mem.upgradeWait;
+        }
+        if (!amount(creep)) {
+            mem.working = false;
+            if (this.early?.waitForFuel(creep)) return;
+        }
         if (
             !free(creep, RESOURCE_ENERGY) ||
             (amount(creep) && !this.sources.some((s) => s.energy) && !this.supplies(RESOURCE_ENERGY).length)
@@ -331,6 +341,7 @@ export class RoomEconomy {
             this.sites.filter((s) => s.structureType === STRUCTURE_SPAWN)
         );
         if (spawnSite && !this.spawns.length) return act(creep, 'build', spawnSite);
+        if (stationed) return act(creep, 'upgradeController', ctrl);
         if (this.controllerAccess && ctrl.level === 1 && this.spawns.length)
             return act(creep, 'upgradeController', ctrl);
         const site = this.construction.siteFor(creep);
@@ -403,6 +414,7 @@ export class RoomEconomy {
             if ((!from || this.flow.nearField(from, 2)) && this.flow.collect(creep)) return;
             if (from && this.freight.collect(creep, from, RESOURCE_ENERGY)) return;
         }
+        if (this.early?.supply(creep)) return;
         if (res === RESOURCE_ENERGY && creep.memory.colony.fieldTrip) {
             const sink =
                 this.stock.find((s) => this.freight.space(s, res) > 0 && approachable(creep, s)) ||
