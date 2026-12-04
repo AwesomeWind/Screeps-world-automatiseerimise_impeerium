@@ -123,6 +123,7 @@ function upgraderSpec(context, capacity) {
 }
 
 function builderSpec(context) {
+    if(context.bodyProfile==='local_starter')return {base:[WORK,WORK,CARRY,MOVE]};
     const phase = context.phase;
     if (phase === 'bootstrap') {
         return { base: [WORK, CARRY, MOVE] };
@@ -333,7 +334,7 @@ function resolveSpec(role, room, context, capacity) {
         return upgraderSpec(bodyContext, capacity);
     }
 
-    if (['builder', 'mobile_builder', 'supplied_builder', 'hub_worker', 'travel_worker'].includes(profile)) {
+    if (['builder', 'mobile_builder', 'supplied_builder', 'hub_worker', 'travel_worker','local_starter'].includes(profile)) {
         return builderSpec(bodyContext);
     }
 

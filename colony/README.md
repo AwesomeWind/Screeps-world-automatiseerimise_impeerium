@@ -45,7 +45,10 @@ Colony.boost('worker-name', 'LH') // 给有相应身体部件的 creep 登记 bo
 
 ## 游戏行为
 
-- 冲 RCL 3 时，和平的 RCL 2 房间已建齐本级 Extension、各能源点有矿工、采运稳定，且至少有两名本地 worker 和两名 hauler，才会指定一名驻点升级工。Spawn、Container 或 Extension 的必要施工、敌情和核心岗位缺失均会暂停专岗。驻点工人可用部分载荷升级，运输工可在它耗尽能量前到位，并向控制器附近缺能的工人交付。补给中断时工人限时等待后恢复自行取能。升到 RCL 3 后回到常规调度。`Colony.status(room).progression` 可查看当前升级工、供给者和驻点实测计数。
+- `Colony.status(room).objective` 显示本房当前目标、下一 RCL，以及已有仓储房的库存和储备阈值。没有 Spawn 的房间先建站，遇敌或采运岗位缺失时优先救急。
+- 从零开荒时，若 Spawn 距控制器最多 8 格、距能源点最多 4 格且有 300 孵化能量，首名工人采用 2 WORK、1 CARRY、1 MOVE。RCL 2–7 的健康房间在已有五座 Extension、各能源点有矿工、至少两名本地工人及两名运输工时，可以保留一名驻点升级工。RCL 2 先满足基础施工，后续阶段按本房首座 Tower、Storage、Terminal 和储备需求调整。运输工提前向升级工交付，断供时工人可自行取能。`Colony.status(room).progression` 显示实际驻点和供给者。
+- Storage 与 Terminal 的能量合计跌破 `reserveEnergy` 时，保留一名工人处理普通工作，其他可用工人帮助收运。恢复线为储备目标加 10%，额外部分最多 1,000。控制器保级、濒临衰减的建筑、核心设施施工及防御仍可调用工人。跨房 Terminal 支援优先考虑储备缺口占本房目标比例最大的接收房。
+- 工业房按 `reaction`、`commodity` 和 `stockTarget` 生产。Lab 可从原料分批合成中间产物，运输工按运力补料及收货。Factory 在空间和储备允许时预备最多四批原料。当前反应和等待原因可看 `Colony.status(room).industry`。RCL 8 房间满足库存目标或关闭工业、没有在建工地且持续有余量时，可分配驻点工人继续积累 GCL。
 
 - 有可用 Storage 的 RCL 5+ 房间接管现有 Link。仓旁相邻且有交接位的接收 Link 与能源矿旁有共同站位的发送 Link 配对。发送端积攒一批能量后按冷却及接收容量发送；轮到仓旁值守的 hauler 把接收端能量送入 Storage。矿物仍走容器运输。蓝图仅在还有 RCL 名额且交接位可达时增加新 Link，已有建筑保留。
 - `Colony.status(room).links` 显示接收端及覆盖、未覆盖的能源点。能量统计窗口 `energyFlow.lastWindow.links` 的 `sent` 按能源点记录已结算发送量，`received` 扣除逐笔损耗，`stored` 按实际从接收端取出、转入仓储的能量记账。上个完整窗口内有稳定入仓后才折算长途运力；仍保留仓旁操作和未覆盖矿点的运输岗位。

@@ -68,5 +68,5 @@ assert.equal(ctx.summary.progression?.worker, undefined);
 units.push(miner);
 r.controller.level = 3;
 ctx = context();
-assert.equal(ctx.summary.progression?.worker, undefined, 'release the assignment on reaching RCL3');
+assert.equal(ctx.summary.progression?.worker, undefined, 'release the assignment for the missing first tower');
 console.log('PASS stationary RCL2 upgrade, advance supply and withdrawal of assignment');

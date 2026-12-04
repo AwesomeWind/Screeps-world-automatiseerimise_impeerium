@@ -1,11 +1,16 @@
 import { amount, free } from './logistics.js';
 import { available } from './account-market.js';
 
+let reactionTable, recipes;
 export function reagents(product) {
-    for (const [a, row] of Object.entries(REACTIONS)) {
-        for (const [b, result] of Object.entries(row)) if (result === product) return [a, b];
+    if (reactionTable !== REACTIONS) {
+        reactionTable = REACTIONS;
+        recipes = new Map();
+        for (const [a, row] of Object.entries(REACTIONS))
+            for (const [b, result] of Object.entries(row))
+                if (!recipes.has(result)) recipes.set(result, [a, b]);
     }
-    return [];
+    return recipes.get(product) || [];
 }
 export function requestBoost(state, name, res) {
     const creep = Game.creeps[name];
@@ -26,10 +31,7 @@ class Industry {
         this.report = ctx.summary.industry = {};
     }
     total(res) {
-        return [...this.ctx.stock, ...this.labs, ...this.ctx.byType(STRUCTURE_FACTORY)].reduce(
-            (sum, s) => sum + amount(s, res),
-            0
-        );
+        return this.ctx.industrialStock(res);
     }
     protect(res, n) {
         this.protected[res] = (this.protected[res] || 0) + n;
@@ -55,13 +57,55 @@ class Industry {
         const dest = this.ctx.stock.find((s) => free(s, res) > 0 && s.id !== from.id);
         this.ctx.freight.order(from, dest, res, amount(from, res));
     }
-    prepareLab(lab, res, n) {
+    prepareLab(lab, res, n, reorderAt = n) {
         if (lab.mineralType && lab.mineralType !== res) {
             this.empty(lab, lab.mineralType);
             return false;
         }
-        this.load(lab, res, Math.min(3000, n));
+        if (amount(lab, res) < reorderAt) this.load(lab, res, Math.min(3000, n));
         return true;
+    }
+    labBatch(goal, target, lot) {
+        const memory = this.ctx.memory;
+        const pending = memory.labBatch;
+        const stores = [...this.ctx.stock, ...this.labs.filter((l) => !this.used.has(l))];
+        const available = (res) => stores.reduce((n, s) => n + amount(s, res), 0);
+        const remaining = target - this.total(goal);
+        if (remaining <= 0) {
+            delete memory.labBatch;
+            return { product: goal, target };
+        }
+        if (
+            pending?.goal === goal &&
+            pending.goalTarget === target &&
+            this.total(pending.product) < pending.target &&
+            reagents(pending.product).every((r) => available(r) >= 5)
+        )
+            return pending;
+        delete memory.labBatch;
+        const find = (product, need) => {
+            const inputs = reagents(product);
+            if (!inputs.length) return null;
+            if (inputs.every((r) => available(r) >= 5))
+                return {
+                    goal,
+                    goalTarget: target,
+                    product,
+                    target:
+                        product === goal
+                            ? target
+                            : this.total(product) + Math.min(lot, Math.ceil(need / 5) * 5)
+                };
+            for (const r of inputs) {
+                if (available(r) >= 5) continue;
+                const batch = find(r, Math.max(5, need - available(r)));
+                if (batch) return batch;
+            }
+            return null;
+        };
+        const batch = find(goal, remaining);
+        if (batch && batch.product !== goal) memory.labBatch = batch;
+        return batch || { product: goal, target };
     }
     boost() {
         for (const creep of this.ctx.members) {
@@ -93,13 +137,25 @@ class Industry {
         }
     }
     reaction() {
-        const { reaction, stockTarget } = this.ctx.policy;
+        const { reaction: goal, stockTarget } = this.ctx.policy;
+        const lot = Math.max(
+            50,
+            ...this.ctx.residents('hauler').map((c) => c.getActiveBodyparts(CARRY) * 50)
+        );
+        const batch = this.labBatch(goal, stockTarget, lot);
+        const reaction = batch.product;
+        this.report.labProduct = reaction;
         const inputs = reagents(reaction);
         if (inputs.length < 2) return;
-        const remaining = Math.max(0, stockTarget - this.total(reaction));
+        const remaining = Math.max(0, batch.target - this.total(reaction));
         const labs = this.labs.filter((l) => !this.used.has(l));
-        for (const l of labs) if (l.mineralType === reaction) this.empty(l, reaction);
-        if (!remaining || labs.length < 3) return;
+        if (!remaining || labs.length < 3) {
+            if (!remaining) for (const lab of labs) if (amount(lab, reaction)) this.empty(lab, reaction);
+            this.report.labState = !remaining ? 'target_met' : 'needs_three_labs';
+            return;
+        }
+        if (goal !== reaction)
+            for (const r of reagents(goal)) this.protect(r, Math.max(0, stockTarget - this.total(goal)));
         for (const res of inputs) this.protect(res, remaining);
         let best,
             score = -Infinity;
@@ -125,24 +181,52 @@ class Industry {
             return;
         }
         const { a, b, outputs } = best;
-        const readyA = this.prepareLab(a, inputs[0], Math.max(5, remaining));
-        const readyB = this.prepareLab(b, inputs[1], Math.max(5, remaining));
+        // Serve the emptier input first. Bound the replenishment order to about two carrier loads.
+        const refill = Math.max(5, Math.min(remaining, lot * 2));
+        const pair = [
+            [a, inputs[0]],
+            [b, inputs[1]]
+        ].sort(([l, r], [k, s]) => amount(l, r) - amount(k, s));
+        const ready = pair
+            .map(([l, r]) => this.prepareLab(l, r, refill, Math.max(5, refill / 2)))
+            .every(Boolean);
         let batches = Math.min(
             Math.floor(amount(a, inputs[0]) / 5),
             Math.floor(amount(b, inputs[1]) / 5),
             Math.ceil(remaining / 5)
         );
+        let ran = 0;
+        const component = COMMODITIES[this.ctx.policy.commodity]?.components?.[reaction] || 0;
+        const downstream =
+            component > 0 && this.ctx.stock.reduce((n, s) => n + amount(s, reaction), 0) < component;
         for (const lab of outputs) {
             if (lab.mineralType && lab.mineralType !== reaction) {
                 this.empty(lab, lab.mineralType);
                 continue;
             }
-            if (readyA && readyB && !lab.cooldown && batches > 0 && free(lab, reaction) >= 5) {
+            if (
+                amount(lab, reaction) >= lot ||
+                (amount(lab, reaction) > 0 && (free(lab, reaction) < 5 || downstream))
+            )
+                this.empty(lab, reaction);
+            if (ready && !lab.cooldown && batches > 0 && free(lab, reaction) >= 5) {
                 const code = lab.runReaction(a, b);
                 this.report.lab = { reaction, code };
-                if (code === OK) batches--;
+                if (code === OK) {
+                    batches--;
+                    ran++;
+                }
             }
         }
+        this.report.labState = ran
+            ? 'reacting'
+            : !ready
+              ? 'cleaning_inputs'
+              : inputs.some((r, i) => amount([a, b][i], r) < 5)
+                ? 'waiting_inputs'
+                : outputs.every((l) => l.cooldown)
+                  ? 'cooldown'
+                  : 'waiting_output';
     }
     factory() {
         const f = this.ctx.byType(STRUCTURE_FACTORY)[0];
@@ -157,20 +241,52 @@ class Industry {
             this.report.factory = 'requires_operated_factory';
             return;
         }
-        for (const res of Object.keys(f.store)) if (!recipe.components[res]) this.empty(f, res);
         const batches = Math.ceil((stockTarget - this.total(commodity)) / recipe.amount);
-        if (batches <= 0) return;
+        const lot = Math.max(
+            recipe.amount,
+            Math.min(
+                250,
+                Math.max(50, ...this.ctx.residents('hauler').map((c) => c.getActiveBodyparts(CARRY) * 50))
+            )
+        );
+        for (const res of Object.keys(f.store))
+            if (
+                !recipe.components[res] &&
+                (res !== commodity ||
+                    batches <= 0 ||
+                    amount(f, res) >= lot ||
+                    free(f) < Object.values(recipe.components).reduce((a, b) => a + b, 0))
+            )
+                this.empty(f, res);
+        if (batches <= 0) {
+            this.report.factoryState = 'target_met';
+            return;
+        }
+        let preload = Math.min(batches, 4);
+        const components = Object.entries(recipe.components);
+        while (
+            preload > 1 &&
+            components.reduce((sum, [r, n]) => sum + Math.max(0, n * preload - amount(f, r)), 0) > free(f)
+        )
+            preload--;
         let ready = true;
         for (const [res, n] of Object.entries(recipe.components)) {
             this.protect(res, n * batches);
-            this.load(f, res, n);
+            if (amount(f, res) < n * Math.max(1, Math.floor(preload / 2))) this.load(f, res, n * preload);
             if (amount(f, res) < n) ready = false;
         }
+        this.report.factoryState = !ready ? 'waiting_inputs' : f.cooldown ? 'cooldown' : 'ready';
         if (ready && !f.cooldown) this.report.factory = { commodity, code: f.produce(commodity) };
     }
     plan() {
-        if (this.ctx.policy.industry && this.ctx.canInvest) {
-            this.boost();
+        if (
+            this.ctx.policy.industry &&
+            (this.ctx.canInvest ||
+                (this.ctx.progress?.goal === 'produce' &&
+                    this.ctx.energy >= this.ctx.policy.reserveEnergy &&
+                    this.ctx.summary.health === 'stable'))
+        ) {
+            if (this.ctx.canInvest) this.boost();
             this.reaction();
             this.factory();
         }
@@ -244,9 +360,19 @@ export class Production {
         const t = ctx.room.terminal;
         const energy = this.shippingEnergy(ctx, industry);
         if (!energy) return;
-        for (const other of this.contexts) {
+        const recipients = this.contexts
+            .filter(
+                (other) => other !== ctx && other.room.terminal && other.stock.includes(other.room.terminal)
+            )
+            .map((other) => {
+                const target = other.policy.reserveEnergy;
+                const incoming = this.received.get(other.room.terminal.id + RESOURCE_ENERGY) || 0;
+                const deficit = target ? Math.max(0, target - other.energy - incoming) / target : 0;
+                return { other, deficit };
+            });
+        recipients.sort((a, b) => b.deficit - a.deficit);
+        for (const { other } of recipients) {
             const dest = other.room.terminal;
-            if (!dest || dest === t || !other.stock.includes(dest)) continue;
             const demand = this.plans.get(other)?.protected || {};
             const needs = { ...demand, energy: other.policy.reserveEnergy };
             for (const res of [

@@ -6,6 +6,7 @@ import { Construction } from './construction.js';
 import { NewRoomUpkeep } from './upkeep.js';
 import { EnergyLinks } from './links.js';
 import { earlyUpgrade } from './early-upgrade.js';
+import { RoomProgression } from './progression.js';
 
 export class RoomEconomy {
     constructor(room, members, policy, memory, controllerAccess) {
@@ -38,6 +39,7 @@ export class RoomEconomy {
         this.roads?.closeWindow();
         if (!controllerAccess) this.summary.controllerBlock = 'controller_access_required';
         this.assess();
+        this.progress = new RoomProgression(this);
         this.early = earlyUpgrade(this);
         if (!this.spawns.length) {
             const site = this.sites.find((s) => s.structureType === STRUCTURE_SPAWN);
@@ -58,6 +60,18 @@ export class RoomEconomy {
     }
     byType(type) {
         return this.owned.filter((s) => s.structureType === type);
+    }
+    industrialStock(res) {
+        // Game stores are a tick snapshot, including material in transit between production buildings.
+        this.stockTotals ||= new Map();
+        if (!this.stockTotals.has(res)) {
+            this.industryStores ||= [
+                ...this.stock, ...this.byType(STRUCTURE_LAB), ...this.byType(STRUCTURE_FACTORY),
+                ...this.members.filter(c => c.room.name === this.room.name)
+            ];
+            this.stockTotals.set(res, this.industryStores.reduce((sum, s) => sum + amount(s, res), 0));
+        }
+        return this.stockTotals.get(res);
     }
     residents(role) {
         return this.members.filter(
@@ -130,7 +144,11 @@ export class RoomEconomy {
         const { population: p, policy } = this;
         const noWork = !this.residents('worker').length && !this.residents('miner').length;
         const workerOptions = this.workerBody();
-        p.need('worker', 1, noWork ? 110 : 91, 'bootstrap_and_controller', noWork ? {} : workerOptions);
+        const localBootstrap=noWork && this.progress.goal!=='defend' && this.room.controller.level===1 &&
+            this.room.energyAvailable>=300 && this.spawns.some(sp=>sp.pos.getRangeTo(this.room.controller)<=8 &&
+                this.sources.some(s=>s.pos.getRangeTo(sp)<=4));
+        p.need('worker', 1, noWork ? 110 : 91, 'bootstrap_and_controller',
+            localBootstrap?{bodyProfile:'local_starter'}:noWork?{}:workerOptions);
         p.need('hauler', 1, 100, 'restore_delivery');
         if (this.hostiles.length || policy.defenders > 1)
             p.need('guard', policy.defenders, this.hostiles.length ? 98 : 55, 'room_defense');
@@ -304,6 +322,7 @@ export class RoomEconomy {
             if (!amount(creep) && !free(creep, RESOURCE_ENERGY)) return;
         }
         const stationed = this.early?.worker === creep;
+        if (this.progress.divertToStorage(creep)) return;
         if (this.early?.canWorkHere(creep) && amount(creep)) {
             mem.working = true;
             delete mem.upgradeWait;
@@ -414,7 +433,7 @@ export class RoomEconomy {
             if ((!from || this.flow.nearField(from, 2)) && this.flow.collect(creep)) return;
             if (from && this.freight.collect(creep, from, RESOURCE_ENERGY)) return;
         }
-        if (this.early?.supply(creep)) return;
+        if (this.early && (this.progress.goal!=='produce' || !this.freight.requests.length) && this.early.supply(creep)) return;
         if (res === RESOURCE_ENERGY && creep.memory.colony.fieldTrip) {
             const sink =
                 this.stock.find((s) => this.freight.space(s, res) > 0 && approachable(creep, s)) ||

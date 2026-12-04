@@ -51,6 +51,12 @@ terminal.send = (res, n, name) => {
 Game.time += 25;
 loop();
 assert.equal(terminal.sent.name, target.name);
+const depleted = room('W3N3', 6);
+structure(depleted, 'terminal', { energy: 1 });
+Game.time += 25;
+loop();
+assert.equal(terminal.sent.name, depleted.name, 'support the room with the largest proportional deficit');
+depleted.terminal.store.energy = 15000;
 out.mineralType = 'LH';
 out.store.LH = 100;
 out.store.energy = 100;

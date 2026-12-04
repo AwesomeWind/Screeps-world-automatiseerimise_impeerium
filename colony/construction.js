@@ -115,6 +115,8 @@ export class Construction {
         const ctx = this.ctx;
         if (type === 'spawn') return !ctx.spawns.length || (!this.young && !this.alert) ? 0 : 6;
         if (type === 'tower' && !ctx.byType('tower').length) return this.alert ? 1 : 6;
+        if ((type==='storage' && ctx.progress?.goal==='build_storage') ||
+            (type==='terminal' && ctx.progress?.goal==='build_terminal')) return 5;
         if (type === 'rampart' || type === 'constructedWall') {
             const dependency = type === 'rampart' ? this.coverDependency(pos) : 'perimeter';
             if (dependency === 'future') return Infinity;

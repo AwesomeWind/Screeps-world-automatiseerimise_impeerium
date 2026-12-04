@@ -81,6 +81,8 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
             samples: [],
             missingMiner: 0,
             missingHauler: 0,
+            reserveTicks: 0,
+            firstReserve: null,
             storageStart: readback.find((o) => o.type === 'storage')?.store.energy || 0
         };
     }
@@ -115,7 +117,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         const [samples, logs] = await Promise.all([
             db['rooms.objects'].find({
                 room: { $in: names },
-                type: { $in: ['creep', 'source', 'controller', 'container', 'link', 'storage'] }
+                type: { $in: ['creep', 'source', 'controller', 'container', 'link', 'storage','terminal'] }
             }),
             env.hmget(env.keys.ROOM_EVENT_LOG, names)
         ]);
@@ -135,6 +137,14 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
                         .map((e) => e.objectId);
             }
             const units = objects.filter((o) => o.type === 'creep' && !o.spawning && o.user === bot.id);
+            const storage=objects.find(o=>o.type==='storage');
+            if(storage){
+                const terminal=samples.find(o=>o.room===n && o.type==='terminal');
+                const reserve=snap.strategy.rooms[n]?.reserveEnergy ?? snap.strategy.overrides.reserveEnergy ?? 12000;
+                if((storage.store.energy||0)+(terminal?.store.energy||0)>=reserve){
+                    m.reserveTicks++;m.firstReserve??=i;
+                }
+            }
             if (race)
                 for (const u of objects) {
                     if (u.type !== 'creep' || !u.spawning || u.user !== bot.id || knownCreeps.has(u._id))

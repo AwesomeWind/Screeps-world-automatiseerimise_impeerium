@@ -5,10 +5,14 @@ function approach(creep, target, range) {
     return result === OK || result === ERR_TIRED;
 }
 
-// Keep one funded upgrader in range until RCL3. Local survival and spawn refills retain priority.
+// Keep a supplied worker at the controller when the room can afford the next RCL.
 export function earlyUpgrade(ctx) {
     const { room, memory } = ctx;
-    if (room.controller.level !== 2) {
+    const level = room.controller.level;
+    const matureSurplus =
+        level === 8 && ctx.progress.goal === 'gain_gcl' && ctx.canInvest && !ctx.sites.length;
+    const advancing = level > 2 && level < 8 && ['advance_controller', 'produce'].includes(ctx.progress.goal);
+    if (level !== 2 && !advancing && !matureSurplus) {
         delete memory.earlyUpgrade;
         return;
     }
@@ -19,7 +23,12 @@ export function earlyUpgrade(ctx) {
     );
     const miners = ctx.residents('miner');
     const infrastructure = ctx.sites.some((s) =>
-        [STRUCTURE_SPAWN, STRUCTURE_CONTAINER, STRUCTURE_EXTENSION].includes(s.structureType)
+        level === 2
+            ? [STRUCTURE_SPAWN, STRUCTURE_CONTAINER, STRUCTURE_EXTENSION].includes(s.structureType)
+            : s.structureType === STRUCTURE_CONTAINER &&
+              ctx.sources.some(
+                  (src) => src.pos.getRangeTo(s) <= 1 && !ctx.bins.some((bin) => bin.pos.getRangeTo(src) <= 1)
+              )
     );
     if (
         !ctx.controllerAccess ||
@@ -78,7 +87,7 @@ class ControllerStation {
         if (amount(this.worker) && this.worker.pos.getRangeTo(ctx.room.controller) <= 3)
             stats.fueledInRange++;
         ctx.summary.progression = {
-            goal: 'rcl3',
+            goal: ctx.room.controller.level === 8 ? 'gcl' : 'rcl' + (ctx.room.controller.level + 1),
             worker: this.worker.name,
             feeder: this.feeder?.name,
             stats
