@@ -5,7 +5,8 @@ module.exports = async function progress(server, bot, room, mode) {
     const { world } = server,
         { db, env } = server.common.storage,
         C = server.common.configManager.config.common.constants;
-    const industrial = ['industry', 'chain'].includes(mode),
+    const delayedReagent = mode === 'feed-gap' || mode === 'feed-gap-long';
+    const industrial = ['industry', 'chain'].includes(mode) || delayedReagent,
         saving = mode === 'reserve';
     const gcl = mode === 'gcl';
     const level = industrial || gcl ? 8 : saving ? 5 : Number(mode);
@@ -22,7 +23,12 @@ module.exports = async function progress(server, bot, room, mode) {
     if (level >= 4)
         await add('storage', 26, 25, {
             ...own,
-            store: { energy: saving ? 8000 : industrial ? 110000 : 40000, O: 4000, H: 4000, U: 2000 },
+            store: {
+                energy: saving ? 8000 : industrial ? 110000 : 40000,
+                O: 4000,
+                H: 4000,
+                U: delayedReagent ? 0 : 2000
+            },
             storeCapacity: 1000000
         });
     if (level >= 6) await add('terminal', 27, 25, { ...own, store: { energy: 5000 }, storeCapacity: 300000 });
@@ -97,7 +103,7 @@ module.exports = async function progress(server, bot, room, mode) {
         });
         memories[name] = { colony: { role, home: room, working: role === 'worker' } };
     }
-    const product = mode === 'chain' ? 'UHO2' : 'OH';
+    const product = mode === 'chain' || delayedReagent ? 'UHO2' : 'OH';
     await env.set(
         env.keys.MEMORY + bot.id,
         JSON.stringify({
@@ -142,14 +148,38 @@ module.exports = async function progress(server, bot, room, mode) {
         labProduct: 0,
         commodity: 0
     };
-    const horizon = saving || industrial || gcl ? 1200 : 2600;
+    const horizon = mode === 'feed-gap-long' ? 3600 : saving || industrial || gcl ? 1200 : 2600;
     for (let t = 1; t <= horizon; t++) {
+        if (delayedReagent && t === 601) {
+            const warehouse = await db['rooms.objects'].findOne({ room, type: 'storage' });
+            await db['rooms.objects'].update(
+                { _id: warehouse._id },
+                { $set: { store: { ...warehouse.store, U: 2000 } } }
+            );
+            r.supplied = (await db['rooms.objects'].findOne({ _id: warehouse._id })).store.U;
+            assert.equal(r.supplied, 2000, 'the private store must actually receive U before the tick');
+        }
         await server.tick();
         const [objects, log] = await Promise.all([
             world.roomObjects(room),
             env.hget(env.keys.ROOM_EVENT_LOG, room)
         ]);
         const ctrl = objects.find((o) => o.type === 'controller');
+        if (delayedReagent) {
+            const quantity = objects.reduce((n, o) => n + (o.store?.[product] || 0), 0);
+            if (t === 600) r.beforeDelivery = quantity;
+            if (quantity > 0) r.firstProduct ??= t;
+            if (mode === 'feed-gap-long' && (t === 601 || t % 300 === 0)) {
+                const rm = JSON.parse(await bot.memory).colony.rooms[room];
+                (r.productionSamples ||= []).push({
+                    t, target: rm.summary.industry?.labProduct, state: rm.summary.industry?.labState,
+                    batch: rm.labBatch, labs: objects.filter(o => o.type === 'lab').map(l => l.store),
+                    stock: objects.find(o => o.type === 'storage')?.store,
+                    carried: objects.filter(o => o.type === 'creep').map(o => [o.name,o.store]),
+                    product: quantity
+                });
+            }
+        }
         assert.equal(ctrl.user, bot.id);
         assert.ok(ctrl.level >= level);
         const units = objects.filter((o) => o.type === 'creep' && !o.spawning);

@@ -23,6 +23,7 @@ async function run() {
     const roadTrial = ['worker-roads','worker-road-start'].includes(process.argv[2]);
     const replica = process.argv[2] === 'replica';
     const progressionTrial=process.argv[2]?.startsWith('progress-');
+    const stressTrial = process.argv[2]?.startsWith('stress-');
     const bundlePath = replica ? process.argv[4] :
         (['bootstrap','pioneer-build','peaceful-upkeep'].includes(process.argv[2]) || energyTrial || roadTrial || progressionTrial) && process.argv[3];
     const bundle = fs.readFileSync(bundlePath || path.join(__dirname, '../../build/colony/main.js'), 'utf8');
@@ -66,7 +67,7 @@ async function run() {
             room: name,
             x: 25,
             y: 25,
-            ...(cpuTrial || progressionTrial ? { cpu: 20 } : {}),
+            ...(cpuTrial || progressionTrial || stressTrial ? { cpu: 20 } : {}),
             // Local driver names its shard after the host. Model the designated account authority
             // for this fixture; the bot module and market settlement engine run unchanged.
             modules: roadTrial ? {
@@ -79,6 +80,7 @@ async function run() {
                   }
                 : { main: bundle }
         });
+        if (stressTrial) return await require('./private-stress.cjs')(server, bot, name, terrain, process.argv[2].slice(7));
         if(progressionTrial)return await require('./private-progression.cjs')(server,bot,name,process.argv[2].slice(9));
         if (cpuTrial)
             return await require('./private-cpu.cjs')(server, bot, name, process.argv[2] === 'cpu-remote');

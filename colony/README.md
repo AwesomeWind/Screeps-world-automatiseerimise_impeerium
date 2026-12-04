@@ -170,6 +170,8 @@ node --no-node-snapshot colony/test/private-server.cjs market-reserve
 
 隔离私服及其子进程默认对本地存储 RPC 使用 TCP_NODELAY，仍逐 tick 等待用户代码、房间和数据库结算。设置 `COLONY_TEST_RPC=default` 可复测原始传输设置。`tick-speed` 统计 150 个完整 tick 的墙钟耗时，`compare-worker-roads` 并行运行两个独立世界，比较普通施工、升级、运输交付和相同路径的实际行走。
 
+要给当前构建做多场景压力测试，在同一 WSL 环境运行 `node colony/test/run-stress.cjs`。它先单独测速，再以两个独立世界并行覆盖地形、孵化恢复、临近降级、敌方进攻、工业断料、市场和跨房行动。空塔入侵、末名矿工、沼泽远矿和工业补料会各重复一次。观察结果、测试环境错误和每组原始日志写入终端显示的 `build/colony/stress-*` 目录。报告里的 `findings` 记录游戏中发生的损失或停产，`fixtureErrors` 记录未能有效完成观测的场景。只重跑一组可用 `node --no-node-snapshot colony/test/private-server.cjs stress-last-miner`。
+
 当普通建设量很低时，已观测到工人受益的首段共用路可获得一次启动额度，仅用于不超过三格的平地路段，最高 900 能量的施工进度。后续额度来自已结算的普通建设与升级。
 
 每次运行使用临时世界、独立端口和合成玩家。引擎和 common 固定为该私服发行版配套版本。四个场景分别核对开荒与补员、工业与订单结算、外矿运输与撤回、预定与殖民后切换进攻。最后一个场景在确认拓荒工人实际施工后，缩短首座 Spawn 的剩余工期，并使用低耐久的测试敌方 Spawn。
