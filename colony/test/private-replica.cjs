@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
 const { performance } = require('node:perf_hooks');
+const { createHash } = require('node:crypto');
 const { TerrainMatrix } = require('screeps-server-mockup');
 
 // Independent of the bot: check every previously paved hub-to-service distance, including diagonal edges.
@@ -185,10 +186,16 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         });
     if (lifecycle) await lifecycle.setup(bot);
     if (procurement) await procurement.setup(bot);
+    const extraFile = process.env.REPLICA_MEMORY_EXTRA;
+    const extra = extraFile ? JSON.parse(fs.readFileSync(extraFile, 'utf8')) : {};
+    if (['colony', 'creeps'].some((key) => Object.hasOwn(extra, key)))
+        throw Error('Cannot override replica state');
+    const cpuCapture = process.env.REPLICA_CPU_CAPTURE === '1' ? [] : null;
     await env.set(env.keys.GAMETIME, snap.end);
     await env.set(
         env.keys.MEMORY + bot.id,
         JSON.stringify({
+            ...extra,
             creeps: snap.creeps,
             colony: {
                 rooms,
@@ -237,7 +244,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         await server.tick();
         if (lifecycle) await lifecycle.sample(i, bot);
         // Sample both rooms in two RPCs after settlement. Static structures need no per-tick reread.
-        const [samples, logs] = await Promise.all([
+        const [samples, logs, cpuRow] = await Promise.all([
             db['rooms.objects'].find({
                 room: { $in: names },
                 type: {
@@ -253,8 +260,13 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
                     ]
                 }
             }),
-            env.hmget(env.keys.ROOM_EVENT_LOG, names)
+            env.hmget(env.keys.ROOM_EVENT_LOG, names),
+            cpuCapture && db.users.findOne({ _id: bot.id })
         ]);
+        if (cpuCapture) {
+            assert.ok(Number.isFinite(cpuRow.lastUsedCpu), 'no native CPU sample');
+            cpuCapture.push([i, cpuRow.lastUsedCpu, cpuRow.cpuAvailable]);
+        }
         for (const [roomIndex, n] of names.entries()) {
             const objects = samples.filter((o) => o.room === n),
                 raw = logs[roomIndex];
@@ -495,6 +507,15 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         metrics[target].roadAudit.decayed = [retirement.x, retirement.y];
     }
     const result = {
+        ...(cpuCapture
+            ? {
+                  nativeCpu: {
+                      warmup: 100,
+                      samples: cpuCapture,
+                      bundle: createHash('sha256').update(bundle).digest('hex')
+                  }
+              }
+            : {}),
         from: snap.end,
         ...(care ? { controllerCare: care.records } : {}),
         ticks: milestone || ticks,

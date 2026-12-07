@@ -12,12 +12,31 @@ import { earlyUpgrade } from './early-upgrade.js';
 import { RoomProgression } from './progression.js';
 import { controllerCaretaker } from './controller-care.js';
 
+// When all owned buildings of a type fit, the controller cannot disable any of them.
+function activeBuildings(room, structures) {
+    const owned = structures.filter((s) => s.my);
+    const totals = new Map();
+    for (const { structureType } of owned) totals.set(structureType, (totals.get(structureType) || 0) + 1);
+    const level = room.controller.my ? room.controller.level : 0;
+    return owned.filter(
+        (s) =>
+            !s.isActive ||
+            totals.get(s.structureType) <= (CONTROLLER_STRUCTURES[s.structureType]?.[level] || 0) ||
+            s.isActive()
+    );
+}
+
 export class RoomEconomy {
     constructor(room, members, policy, memory, controllerAccess) {
         Object.assign(this, { room, members, policy, memory, controllerAccess });
         this.hostiles = room.find(FIND_HOSTILE_CREEPS);
         this.structures = room.find(FIND_STRUCTURES);
-        this.owned = this.structures.filter((s) => s.my && (!s.isActive || s.isActive()));
+        this.owned = activeBuildings(room, this.structures);
+        this.ownedByType = new Map();
+        for (const s of this.owned) {
+            if (!this.ownedByType.has(s.structureType)) this.ownedByType.set(s.structureType, []);
+            this.ownedByType.get(s.structureType).push(s);
+        }
         this.spawns = this.byType(STRUCTURE_SPAWN);
         this.sources = room.find(FIND_SOURCES);
         this.minerals = room.find(FIND_MINERALS);
@@ -30,9 +49,7 @@ export class RoomEconomy {
             ...room.find(FIND_TOMBSTONES),
             ...room.find(FIND_RUINS)
         ];
-        this.stock = [room.storage, room.terminal].filter(
-            (s) => s && s.my && !offline(this, s) && (!s.isActive || s.isActive())
-        );
+        this.stock = [room.storage, room.terminal].filter((s) => this.owned.includes(s) && !offline(this, s));
         this.energy = this.stock.reduce((n, s) => n + amount(s), 0);
         this.freight = new Freight(room, members);
         this.population = new Population(this);
@@ -69,7 +86,7 @@ export class RoomEconomy {
         }
     }
     byType(type) {
-        return this.owned.filter((s) => s.structureType === type && !offline(this, s));
+        return (this.ownedByType.get(type) || []).filter((s) => !offline(this, s));
     }
     industrialStock(res) {
         // Game stores are a tick snapshot, including material in transit between production buildings.
@@ -390,19 +407,21 @@ export class RoomEconomy {
         ].filter((o) => this.freight.supply(o, res) > 0);
     }
     fillTarget(creep, res = RESOURCE_ENERGY) {
-        const fill = (types) =>
-            nearest(
-                creep,
-                this.owned.filter(
-                    (s) =>
-                        types.includes(s.structureType) && !offline(this, s) && this.freight.space(s, res) > 0
-                )
-            );
-        return (
-            (this.hostiles.length && fill([STRUCTURE_TOWER])) ||
-            fill([STRUCTURE_SPAWN, STRUCTURE_EXTENSION]) ||
-            fill([STRUCTURE_TOWER])
+        // Candidate membership is immutable for the tick. Capacity reservations are not.
+        this.spawningSinks ||= this.owned.filter(
+            (s) => s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_EXTENSION
         );
+        const towers = this.ownedByType.get(STRUCTURE_TOWER) || [];
+        const candidates = (this.refillCandidates ||= new Map());
+        if (!candidates.has(res))
+            candidates.set(res, {
+                spawns: this.spawningSinks.filter((s) => free(s, res) > 0),
+                towers: towers.filter((s) => free(s, res) > 0)
+            });
+        const group = candidates.get(res);
+        const fill = (objects) =>
+            nearest(creep, objects, (s) => !offline(this, s) && this.freight.space(s, res) > 0);
+        return (this.hostiles.length && fill(group.towers)) || fill(group.spawns) || fill(group.towers);
     }
     gather(creep, canMine = true) {
         const from = nearest(creep, this.supplies(RESOURCE_ENERGY));
@@ -458,14 +477,12 @@ export class RoomEconomy {
             ctrl.ticksToDowngrade < 3000 && (ctrl.level < 8 || (!this.caretaker && !this.hostiles.length));
         if (this.controllerAccess && !ctrl.upgradeBlocked && (rescue || maintaining))
             return act(creep, 'upgradeController', ctrl);
-        const target = this.fillTarget(creep);
-        if (
-            target &&
-            (this.summary.health !== 'stable' ||
-                !this.residents('hauler').length ||
-                !this.supplies(RESOURCE_ENERGY).length)
-        ) {
-            if (this.freight.deliver(creep, target, RESOURCE_ENERGY)) return;
+        const hasEnergy = () =>
+            this.stock.some((s) => this.freight.supply(s, RESOURCE_ENERGY) > 0) ||
+            this.supplies(RESOURCE_ENERGY).length > 0;
+        if (this.summary.health !== 'stable' || !this.residents('hauler').length || !hasEnergy()) {
+            const target = this.fillTarget(creep);
+            if (target && this.freight.deliver(creep, target, RESOURCE_ENERGY)) return;
         }
         const urgentRepair =
             this.roads?.enabled && mem.role === 'worker'

@@ -2,20 +2,37 @@ export const amount = (object, resource = RESOURCE_ENERGY) => object?.store?.[re
 export const free = (object, resource) => object?.store?.getFreeCapacity(resource) || 0;
 export const approachable = (creep, target) =>
     (creep.memory?.colony?.noPath?.[target.id]?.retryAt || 0) <= Game.time;
-export const nearest = (creep, objects) =>
-    objects.reduce(
-        (best, obj) =>
-            approachable(creep, obj) && (!best || creep.pos.getRangeTo(obj) < creep.pos.getRangeTo(best))
-                ? obj
-                : best,
-        null
-    );
+export function nearest(creep, objects, available) {
+    let best = null;
+    let range = Infinity;
+    for (const obj of objects) {
+        if (!approachable(creep, obj) || (available && !available(obj))) continue;
+        const distance = creep.pos.getRangeTo(obj);
+        if (!best || distance < range) {
+            best = obj;
+            range = distance;
+        }
+    }
+    return best;
+}
 
 // Let a loaded resident favor the retained trunk. A failed step yields to ordinary pathfinding.
 export function moveLocal(creep, target, range, reusePath = 7) {
+    if (creep.fatigue > 0) return ERR_TIRED;
     const memory = creep.memory.colony;
     const options = { reusePath, maxRooms: 1, range };
     if (reusePath) routeOptions(creep, target, memory, options);
+    // Keep the engine's existing route, expiry and fallback. Local haulers avoid
+    // repeatedly decoding and re-encoding the same path during a delivery.
+    if (
+        options.reusePath &&
+        !options.costCallback &&
+        !memory.operation &&
+        memory.role === 'hauler' &&
+        target.structureType &&
+        target.pos?.roomName === creep.room.name
+    )
+        options.serializeMemory = false;
     const code = creep.moveTo(target, options);
     if (options.costCallback && code === OK)
         memory.roadMove = { tick: Game.time, key: creep.pos.x * 50 + creep.pos.y, target: target.id };
