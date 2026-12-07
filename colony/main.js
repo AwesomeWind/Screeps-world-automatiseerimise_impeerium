@@ -76,13 +76,10 @@ export function loop() {
             'rooms',
             () => {
                 const memory = (state.rooms[room.name] ||= {});
-                return new RoomEconomy(
-                    room,
-                    groups.get(room.name),
-                    strategy.policy(room.name).values,
-                    memory,
-                    controllerAccess
-                );
+                const { values, specialistsStage } = strategy.policy(room.name);
+                const ctx = new RoomEconomy(room, groups.get(room.name), values, memory, controllerAccess);
+                ctx.summary.specialistsStage = specialistsStage;
+                return ctx;
             },
             room.name
         )

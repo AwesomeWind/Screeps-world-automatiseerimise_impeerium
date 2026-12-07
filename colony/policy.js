@@ -39,8 +39,8 @@ const defaults = {
 const defensiveEconomy = { defenders: 3, buildSites: 1, industry: false, trade: false, fortifyEarly: true };
 const defensiveExpansion = { expansionSlots: 0, portalMode: 'off' };
 const presets = {
-    develop: {},
-    expand: { remoteLimit: 2, colonyLimit: 1, workers: 4 },
+    develop: { specialists: 'auto' },
+    expand: { remoteLimit: 2, colonyLimit: 1, workers: 4, specialists: 'auto' },
     invade: { raidLimit: 1, defenders: 2, reserveEnergy: 20000 },
     defense: { ...defensiveEconomy, ...defensiveExpansion }
 };
@@ -50,7 +50,10 @@ const validName = (name) =>
     typeof name === 'string' && /^[a-zA-Z][\w-]{0,39}$/.test(name) && !(name in Object.prototype);
 
 function check(key, value) {
-    if (!has(defaults, key) || typeof value !== typeof defaults[key])
+    if (
+        !has(defaults, key) ||
+        (typeof value !== typeof defaults[key] && !(key === 'specialists' && value === 'auto'))
+    )
         throw Error('Invalid policy key or type: ' + key);
     if (
         typeof value === 'number' &&
@@ -74,6 +77,18 @@ function check(key, value) {
         throw Error('Invalid portal mode');
     if (key === 'expansionFocus' && !['local', 'remote', 'portal'].includes(value))
         throw Error('Invalid expansion focus');
+}
+
+function specialistStage(name, setting) {
+    if (setting !== 'auto') return { setting, enabled: setting === true, reason: 'explicit' };
+    const room = typeof Game === 'undefined' ? undefined : Game.rooms?.[name];
+    if (!room?.controller?.my) return { setting, enabled: false, reason: 'room_unavailable' };
+    const rcl = room.controller.level;
+    if (rcl < 5) return { setting, enabled: false, rcl, reason: 'rcl_below_5' };
+    const storage = room.storage;
+    if (!storage?.my || (storage.isActive && !storage.isActive()))
+        return { setting, enabled: false, rcl, reason: 'storage_unavailable' };
+    return { setting, enabled: true, rcl, reason: 'link_stage' };
 }
 
 export class Strategy {
@@ -107,7 +122,10 @@ export class Strategy {
             values.roadRemoval = 'decay';
             sources.roadRemoval = sources.retireRoads;
         }
-        return { active, values, sources };
+        if (room === undefined) return { active, values, sources };
+        const specialistsStage = specialistStage(room, values.specialists);
+        values.specialists = specialistsStage.enabled;
+        return { active, values, sources, specialistsStage };
     }
     use(name) {
         if (!validName(name) || !(has(presets, name) || has(this.state.custom, name)))

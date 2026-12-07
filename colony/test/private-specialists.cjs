@@ -41,7 +41,7 @@ module.exports = function specialists(db, snapshot, room, mode) {
     return {
         setup() {
             Object.assign(snapshot.strategy.rooms[room], {
-                specialists: enabled,
+                ...(mode === 'auto' ? {} : { specialists: enabled }),
                 industry: false,
                 trade: false,
                 stockTarget: 0,
@@ -149,6 +149,13 @@ module.exports = function specialists(db, snapshot, room, mode) {
         finish(state) {
             const mem = state.rooms[room];
             metrics.status = mem.summary.specialists;
+            if (mode === 'auto') {
+                const other = Object.keys(snapshot.rooms).find((n) => n !== room);
+                metrics.stages = [mem.summary.specialistsStage, state.rooms[other].summary.specialistsStage];
+                assert.equal(metrics.stages[0]?.enabled, true);
+                assert.equal(metrics.stages[1]?.enabled, false);
+                assert.equal(metrics.stages[1]?.reason, 'rcl_below_5');
+            }
             metrics.controllerCare = mem.summary.controllerCare;
             const tail = metrics.counts.slice(-6);
             metrics.lateHaulers = tail.reduce((a, b) => a + b.hauler, 0) / tail.length;

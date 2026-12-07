@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { reset, room, structure, creep, Position, store } from './world.mjs';
 import { RoomEconomy } from '../room.js';
 import { canServe } from '../population.js';
+import { Strategy } from '../policy.js';
 import { planEnergyLinks } from '../links.js';
 import BodyBuilder from '../../src/core/BodyBuilder.js';
 
@@ -175,4 +176,28 @@ assert.ok(
     !dualLayout.some((o) => o.type === 'link' && Math.max(Math.abs(o.x - 38), Math.abs(o.y - 34)) <= 4),
     'source and warehouse links use the RCL6 limit before an optional controller relay'
 );
-console.log('PASS three-Link relay, distributors, proven staffing and repair specialization');
+
+const rules = new Strategy({ active: 'develop', custom: {}, overrides: {}, rooms: {} });
+single.controller.level = 4;
+assert.equal(rules.policy(single.name).values.specialists, false);
+assert.equal(rules.policy(single.name).specialistsStage.reason, 'rcl_below_5');
+single.controller.level = 5;
+assert.equal(rules.policy(single.name).values.specialists, true);
+assert.equal(rules.policy(single.name).specialistsStage.setting, 'auto');
+const warehouse = single.storage;
+delete single.storage;
+assert.equal(rules.policy(single.name).specialistsStage.reason, 'storage_unavailable');
+single.storage = warehouse;
+rules.save('retainedAuto');
+rules.use('defense');
+assert.equal(rules.policy(single.name).values.specialists, false);
+rules.use('retainedAuto');
+assert.equal(rules.policy(single.name).values.specialists, true);
+rules.set('specialists', false, single.name);
+assert.equal(rules.policy(single.name).values.specialists, false);
+rules.set('specialists', 'auto', single.name);
+assert.equal(rules.policy(single.name).values.specialists, true);
+single.controller.level = 4;
+assert.equal(rules.policy(single.name).values.specialists, false, 'downgrade reevaluates the stage');
+assert.throws(() => rules.set('specialists', 'always'));
+console.log('PASS three-Link relay, specialist staffing and automatic room stages');
