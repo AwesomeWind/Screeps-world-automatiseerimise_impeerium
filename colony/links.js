@@ -1,4 +1,4 @@
-import { amount, free, nearest, approachable } from './logistics.js';
+import { amount, free, nearest, approachable, moveLocal } from './logistics.js';
 import { linkAccessCheck } from './blueprint.js';
 
 const distance = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
@@ -30,6 +30,11 @@ function sharedPositions(ctx, a, b) {
     return cells;
 }
 
+function controllerPositions(ctx, pos) {
+    const ctrl = ctx.room.controller;
+    return sharedPositions(ctx, pos, pos).filter((p) => ctrl.pos.getRangeTo(p) <= 3);
+}
+
 export class EnergyLinks {
     constructor(ctx) {
         this.ctx = ctx;
@@ -39,7 +44,7 @@ export class EnergyLinks {
         this.routes = new Map();
         this.senders = new Map();
         if (receivers.length) {
-            const signature = [storage.id, ...links.map((l) => l.id)].join('/');
+            const signature = [storage.id, ...links.map((l) => l.id), !!ctx.policy.specialists].join('/');
             let geometry = ctx.memory.linkGeometry;
             if (geometry?.signature !== signature || Game.time - geometry.tick >= 50) {
                 // Old cities can require two different standing tiles for withdrawal and delivery.
@@ -62,8 +67,35 @@ export class EnergyLinks {
                     );
                     if (source) geometry.sources[link.id] = source.id;
                 }
+                if (hub && ctx.policy.specialists) {
+                    const point = (p) => ({ x: p.x, y: p.y });
+                    const spine = new Set(ctx.memory.network?.protectedTiles || []);
+                    const station = sharedPositions(ctx, storage.pos, hub.pos).find(
+                        (p) => !spine.has(key(p)) && reachable([[p]], [])
+                    );
+                    if (station) geometry.station = point(station);
+                    for (const link of links) {
+                        if (
+                            receivers.includes(link) ||
+                            geometry.sources[link.id] ||
+                            link.pos.getRangeTo(ctx.room.controller) > 4
+                        )
+                            continue;
+                        const seat = controllerPositions(ctx, link.pos).find((p) => reachable([[p]], []));
+                        if (!seat) continue;
+                        geometry.controller = link.id;
+                        geometry.controllerSeat = point(seat);
+                        break;
+                    }
+                }
             }
             this.hub = receivers.find((l) => l.id === geometry.hub);
+            this.station =
+                geometry.station && new RoomPosition(geometry.station.x, geometry.station.y, ctx.room.name);
+            this.controller = links.find((l) => l.id === geometry.controller);
+            this.controllerSeat =
+                geometry.controllerSeat &&
+                new RoomPosition(geometry.controllerSeat.x, geometry.controllerSeat.y, ctx.room.name);
             for (const link of links) {
                 const source = geometry.sources[link.id];
                 if (!source) continue;
@@ -75,6 +107,7 @@ export class EnergyLinks {
         }
         ctx.summary.links = {
             hub: this.hub?.id,
+            ...(ctx.policy.specialists ? { station: this.station, controller: this.controller?.id } : {}),
             covered: [...this.routes.keys()],
             uncovered: ctx.sources.filter((s) => !this.routes.has(s.id)).map((s) => s.id)
         };
@@ -91,6 +124,12 @@ export class EnergyLinks {
             stats.sent[source] = (stats.sent[source] || 0) + n;
             stats.received += n - Math.ceil(n * LINK_LOSS_RATIO);
             this.ctx.memory.lastLinkTransfer = Game.time;
+        } else if (this.controller && from === this.hub.id && to === this.controller.id) {
+            stats.controller = this.controller.id;
+            stats.forwarded = (stats.forwarded || 0) + n - Math.ceil(n * LINK_LOSS_RATIO);
+        } else if (from === this.controller?.id && Game.getObjectById(to)?.memory?.colony) {
+            stats.controllerUsed = (stats.controllerUsed || 0) + n;
+            this.ctx.memory.lastControllerLinkUse = Game.time;
         } else if (from === this.hub.id) {
             const m = Game.getObjectById(to)?.memory?.colony;
             if (m) m.linkLoad = n;
@@ -100,6 +139,13 @@ export class EnergyLinks {
                 if (to === this.ctx.room.storage.id) {
                     stats.stored += Math.min(n, m.linkLoad);
                     this.ctx.memory.lastLinkStorage = Game.time;
+                    if (m.role === 'distributor') {
+                        this.ctx.memory.distributionProof = {
+                            hub: this.hub.id,
+                            creep: from,
+                            tick: Game.time
+                        };
+                    }
                 }
                 m.linkLoad = Math.max(0, m.linkLoad - n);
             }
@@ -107,13 +153,20 @@ export class EnergyLinks {
     }
     proven(source) {
         const w = this.ctx.flow.state.lastWindow?.links;
+        const relayed = this.controller && w?.controller === this.controller.id;
         return (
             this.routes.has(source.id) &&
             free(this.ctx.room.storage, RESOURCE_ENERGY) > 0 &&
-            Game.time - (this.ctx.memory.lastLinkStorage || 0) <= 100 &&
+            Game.time -
+                Math.max(
+                    this.ctx.memory.lastLinkStorage || 0,
+                    (relayed && this.ctx.memory.lastControllerLinkUse) || 0
+                ) <=
+                100 &&
             w?.hub === this.hub.id &&
             w.sent[source.id] >= source.energyCapacity * 0.75 &&
-            w.stored >= w.received * 0.8
+            (w.stored || 0) + (relayed ? Math.min(w.forwarded || 0, w.controllerUsed || 0) : 0) >=
+                w.received * 0.8
         );
     }
     carrierFloor() {
@@ -142,7 +195,7 @@ export class EnergyLinks {
                 Math.min(3, Math.ceil((cycle * (f.source.energyCapacity || 3000)) / 300 / capacity))
             );
         }
-        return 1 + ground;
+        return Number(!this.distributorProven()) + ground;
     }
     replacementSeat(source, assigned) {
         return this.routes
@@ -192,14 +245,103 @@ export class EnergyLinks {
         }
         return true;
     }
+    distributor() {
+        if (!this.ctx.policy.specialists || !this.hub || !this.station || !this.routes.size) return;
+        if (this.operatorChecked) return this.operator;
+        this.operatorChecked = true;
+        const { ctx } = this;
+        const ready = ctx
+            .residents('distributor')
+            .filter((c) => c.room.name === ctx.room.name && c.ticksToLive > 1 && approachable(c, this.hub));
+        this.operator =
+            ready.find((c) => c.name === ctx.memory.distributor) || nearest({ pos: this.station }, ready);
+        if (this.operator) ctx.memory.distributor = this.operator.name;
+        return this.operator;
+    }
+    distributorProven() {
+        const c = this.distributor();
+        const p = this.ctx.memory.distributionProof;
+        if (!c || p?.hub !== this.hub.id) return false;
+        const range = c.pos.getRangeTo(this.station);
+        const age = Game.time - p.tick;
+        if (p.creep === c.id) return range <= 4 && age <= 100;
+        if (age > 50 || range > 6) return false;
+        if (range <= 1) return true;
+        // During overlap, prefer a ready replacement that can reach the proven
+        // seat before a new four-part emergency carrier could finish spawning.
+        if (this.reliefSteps === undefined) {
+            const path = c.pos.findPathTo(this.station, { range: 0, maxRooms: 1, ignoreCreeps: true });
+            this.reliefSteps =
+                path.length && distance(path.at(-1), this.station) === 0 ? path.length : Infinity;
+        }
+        return this.reliefSteps <= 12 && c.ticksToLive > this.reliefSteps;
+    }
+
+    controllerDemand() {
+        const ctx = this.ctx;
+        const level = ctx.room.controller.level;
+        if (
+            !ctx.policy.specialists ||
+            !this.controller ||
+            !ctx.controllerAccess ||
+            ctx.room.controller.upgradeBlocked ||
+            ctx.construction.alert
+        )
+            return 0;
+        if (
+            !ctx.caretaker &&
+            (ctx.energy < ctx.policy.reserveEnergy ||
+                (level === 8
+                    ? !(ctx.canInvest && ctx.progress.goal === 'gain_gcl' && !ctx.sites.length)
+                    : !['advance_controller', 'produce'].includes(ctx.progress.goal)))
+        )
+            return 0;
+        const held = amount(this.controller) + (this.controllerSent || 0);
+        return held <= 200
+            ? Math.max(0, Math.min(400 - held, ctx.freight.space(this.controller, RESOURCE_ENERGY)))
+            : 0;
+    }
+
+    supplyController(creep) {
+        const ctrl = this.ctx.room.controller;
+        const link = this.controller;
+        if (
+            !link ||
+            this.ctx.construction.alert ||
+            !this.ctx.controllerAccess ||
+            ctrl.upgradeBlocked ||
+            !this.ctx.freight.supply(link, RESOURCE_ENERGY) ||
+            !approachable(creep, link)
+        )
+            return false;
+        if (creep.pos.getRangeTo(ctrl) <= 3 && creep.pos.getRangeTo(link) <= 1)
+            return this.ctx.freight.collect(creep, link, RESOURCE_ENERGY);
+        const code = moveLocal(creep, this.controllerSeat, 0, 11);
+        return code === OK || code === ERR_TIRED;
+    }
+
     run() {
-        if (!this.hub || !free(this.ctx.room.storage, RESOURCE_ENERGY)) return;
-        let capacity = free(this.hub, RESOURCE_ENERGY);
+        if (!this.hub) return;
+        if (this.controller && !this.hub.cooldown) {
+            const n = Math.min(this.controllerDemand(), this.ctx.freight.supply(this.hub, RESOURCE_ENERGY));
+            if (n >= 50 && this.hub.transferEnergy(this.controller, n) === OK) {
+                this.ctx.freight.holdShipment(this.hub, this.controller, RESOURCE_ENERGY, n, true);
+                this.controllerSent = n - Math.ceil(n * LINK_LOSS_RATIO);
+                this.ctx.summary.links.relay = n;
+            }
+        }
+        // Outgoing intents do not increase the space available to this tick's incoming commands.
+        if (!free(this.ctx.room.storage, RESOURCE_ENERGY)) return;
+        let capacity = this.ctx.freight.space(this.hub, RESOURCE_ENERGY);
         const links = [...this.routes.values()].flat().sort((a, b) => amount(b) - amount(a));
         for (const source of links) {
             const n = Math.min(amount(source), capacity);
             if (source.cooldown || amount(source) < 400 || n < 100) continue;
-            if (source.transferEnergy(this.hub, n) === OK) capacity -= n;
+            if (source.transferEnergy(this.hub, n) === OK) {
+                capacity -= n;
+                if (this.ctx.policy.specialists)
+                    this.ctx.freight.holdShipment(source, this.hub, RESOURCE_ENERGY, n, true);
+            }
         }
     }
     feed(creep, source) {
@@ -235,6 +377,7 @@ export class EnergyLinks {
             (amount(this.hub) < 50 && Game.time - (ctx.memory.lastLinkTransfer ?? -Infinity) > 100)
         )
             return false;
+        if (this.distributor()?.pos.getRangeTo(this.station) <= 2) return false;
         const team = ctx.residents('hauler');
         if (team.length < 2 && ctx.room.energyAvailable < ctx.room.energyCapacityAvailable / 2) return false;
         let attendant = team.find((c) => c.name === ctx.memory.linkAttendant && approachable(c, this.hub));
@@ -336,4 +479,43 @@ export function planEnergyLinks(ctx, cells, occupied) {
             add(p);
         } else if (newHub && !placed.has(key(newHub))) add(newHub);
     }
+    if (!ctx.policy.specialists || placed.size >= limit || !placed.has(key(hub || newHub))) return;
+    const controller = ctx.room.controller.pos;
+    const senders = [...placed.values()].filter(
+        (p) =>
+            distance(p, stock.pos) > 1 &&
+            ctx.sources.some(
+                (source) => distance(p, source.pos) <= 2 && sharedPositions(ctx, source.pos, p).length
+            )
+    );
+    if (
+        !ctx.sources.every((source) =>
+            senders.some((p) => distance(p, source.pos) <= 2 && sharedPositions(ctx, source.pos, p).length)
+        )
+    )
+        return;
+    if (
+        [...placed.values()].some(
+            (p) =>
+                distance(p, stock.pos) > 1 &&
+                !senders.includes(p) &&
+                controllerPositions(ctx, p).some((p) => !soleAccess.has(key(p)))
+        )
+    )
+        return;
+    const positions = [
+        sharedPositions(ctx, stock.pos, hub || newHub),
+        ...ctx.sources.map((source) =>
+            senders.flatMap((p) => (distance(p, source.pos) <= 2 ? sharedPositions(ctx, source.pos, p) : []))
+        )
+    ];
+    const output = choose(
+        controller,
+        false,
+        (p) =>
+            distance(p, stock.pos) > 1 &&
+            ctx.sources.every((s) => distance(p, s.pos) > 2) &&
+            check([...positions, controllerPositions(ctx, p)], [...committed, p])
+    );
+    if (output) add(output);
 }

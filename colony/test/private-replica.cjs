@@ -56,6 +56,9 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
     )
         ? require('./private-lifecycle.cjs')(server, snap, variant)
         : null;
+    const specialists = process.env.REPLICA_SPECIALISTS
+        ? require('./private-specialists.cjs')(db, snap, home, process.env.REPLICA_SPECIALISTS)
+        : null;
     const procurement = ['procurement-observe', 'procurement-buy'].includes(variant)
         ? require('./private-procurement.cjs')(server, snap, home, variant)
         : null;
@@ -191,6 +194,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
             colonyLimit: 0,
             trade: false
         });
+    if (specialists) specialists.setup();
     if (lifecycle) await lifecycle.setup(bot);
     if (procurement) await procurement.setup(bot);
     const extraFile = process.env.REPLICA_MEMORY_EXTRA;
@@ -230,6 +234,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
     if (variant === 'retire-roads') assert.ok(ticks >= 3300);
     for (let i = 1; i <= ticks; i++) {
         if (care) await care.before(i);
+        if (specialists) await specialists.before(i, bot);
         if (taskAlert) await taskAlert.before(i, bot);
         if (variant === 'retire-roads' && i === 3151) {
             const state = JSON.parse(await bot.memory).colony.rooms[target];
@@ -287,6 +292,11 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
                 if (i % 5 === 0) procurement.sample(i, objects, JSON.parse(await bot.memory).colony);
             }
             if (lifecycle && n === home) lifecycle.events(i, JSON.parse(raw || '[]'), C, byId);
+            if (specialists && n === home) {
+                specialists.events(i, JSON.parse(raw || '[]'), C, byId);
+                await specialists.observeSpawn(i, objects, bot);
+                if (i % 10 === 0) specialists.sample(i, objects);
+            }
             if (taskAlert && n === target) taskAlert.events(i, ctrl, JSON.parse(raw || '[]'), C, byId);
             if (care && n === home) await care.sample(i, ctrl, JSON.parse(raw || '[]'), bot);
             if (race && n === target) {
@@ -549,6 +559,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         metrics,
         cpu: state.cpuHistory.summary
     };
+    if (specialists) result.specialists = specialists.finish(state);
     if (taskAlert) result.taskAlert = taskAlert.finish();
     if (lifecycle) result.lifecycle = await lifecycle.finish(state);
     if (procurement) result.procurement = await procurement.finish(bot, state);

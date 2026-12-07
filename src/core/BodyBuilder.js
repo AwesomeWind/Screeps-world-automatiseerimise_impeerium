@@ -320,6 +320,13 @@ function resolveSpec(role, room, context, capacity) {
         };
     }
 
+    if (profile === 'distributor') {
+        return {
+            base: [CARRY, MOVE],
+            steps: [{ parts: [CARRY], maxApplications: 7 }]
+        };
+    }
+
     if (profile === 'bulk_hauler') {
         return {
             base: [CARRY, MOVE],

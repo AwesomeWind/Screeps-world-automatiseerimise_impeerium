@@ -5,6 +5,8 @@ const profiles = {
     pioneer: 'mobile_builder',
     miner: 'link_miner',
     hauler: 'hauler',
+    distributor: 'distributor',
+    repairer: 'repairer',
     courier: 'hauler',
     prospector: 'link_miner',
     scout: 'scout',
@@ -28,6 +30,7 @@ export function canServe(creep, role) {
     if (!has(MOVE)) return false;
     switch (role) {
         case 'worker':
+        case 'repairer':
         case 'pioneer':
             return has(WORK) && has(CARRY);
         case 'miner':
@@ -35,6 +38,7 @@ export function canServe(creep, role) {
         case 'driller':
             return has(WORK);
         case 'hauler':
+        case 'distributor':
         case 'courier':
             return has(CARRY);
         case 'guard':
@@ -146,7 +150,7 @@ export class Population {
                     this.ctx.members.some(
                         (c) =>
                             !c.memory.colony.operation &&
-                            ['miner', 'hauler', 'worker'].includes(c.memory.colony.role) &&
+                            ['miner', 'hauler', 'distributor', 'worker'].includes(c.memory.colony.role) &&
                             c.ticksToLive <= (kit.body.length + c.body.length) * 3 + 12
                     );
                 if (coreDue) {

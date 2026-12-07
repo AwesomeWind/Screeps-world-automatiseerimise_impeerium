@@ -9,6 +9,7 @@ import { observeRoadUse } from './road-network.js';
 import { Construction } from './construction.js';
 import { NewRoomUpkeep } from './upkeep.js';
 import { EnergyLinks } from './links.js';
+import { repairQuota, runRepairer, runDistributor } from './specialists.js';
 import { earlyUpgrade } from './early-upgrade.js';
 import { RoomProgression } from './progression.js';
 import { controllerCaretaker } from './controller-care.js';
@@ -130,7 +131,8 @@ export class RoomEconomy {
         const workers = this.residents('worker');
         const carriers = this.residents('hauler');
         const harvest = [...miners, ...workers].some((c) => c.getActiveBodyparts(WORK) > 0);
-        const transport = carriers.some((c) => c.getActiveBodyparts(CARRY) > 0);
+        const transport =
+            carriers.some((c) => c.getActiveBodyparts(CARRY) > 0) || !!this.links?.distributor();
         const short = !harvest || !transport || !this.spawns.length;
         const stocked = this.energy >= this.policy.reserveEnergy;
         if (this.spawns.some((s) => !s.spawning)) memory.busySince = null;
@@ -203,7 +205,23 @@ export class RoomEconomy {
             'bootstrap_and_controller',
             localBootstrap ? { bodyProfile: 'local_starter' } : noWork ? {} : workerOptions
         );
-        p.need('hauler', 1, 100, 'restore_delivery');
+        const linked = this.sources.filter((s) => this.links?.proven(s)).length;
+        const staffedHub = !!this.links?.distributorProven();
+        const selfSupplied =
+            staffedHub &&
+            linked > 0 &&
+            linked === this.sources.length &&
+            this.room.energyAvailable >= 300 &&
+            !this.construction.alert;
+        if (!selfSupplied) p.need('hauler', 1, 100, 'restore_delivery');
+        if (
+            this.links?.station &&
+            this.links.routes.size &&
+            this.summary.health === 'stable' &&
+            !this.construction.alert &&
+            this.energy >= policy.reserveEnergy
+        )
+            p.need('distributor', 1, 72, 'link_distribution');
         if (this.hostiles.length || policy.defenders > 1)
             p.need('guard', policy.defenders, this.hostiles.length ? 98 : 55, 'room_defense');
         for (const field of this.flow.fields) {
@@ -253,13 +271,31 @@ export class RoomEconomy {
                     p.need('miner', 2, 61, 'unused_source_energy', { ...assignment, workTarget: gap });
             }
         }
+        const repair = repairQuota(this);
+        const workerTarget = Math.max(1, policy.workers - Number(repair));
         if (this.controllerAccess || this.sites.length || this.repairTargets().length)
-            p.need('worker', Math.max(1, policy.workers), 65, 'construction_and_upgrade', workerOptions);
-        const linked = this.sources.filter((s) => this.links?.proven(s)).length;
-        const carriers = Math.max(1, this.sources.length - linked + (linked ? 1 : 0));
+            p.need('worker', workerTarget, 65, 'construction_and_upgrade', workerOptions);
+        if (repair && this.residents('worker').filter((c) => c.ticksToLive > 60).length <= workerTarget)
+            p.need('repairer', 1, 64, 'maintenance_backlog');
+        const carriers = Math.max(
+            Number(!selfSupplied),
+            this.sources.length - linked + Number(!!linked && !staffedHub)
+        );
         p.need('hauler', carriers, 68, 'carry_capacity');
         const extras = this.flow.extraHaulers();
         const throughput = this.links?.carrierFloor() || 0;
+        if (policy.specialists)
+            this.summary.specialists = {
+                provenSources: linked,
+                distributor: this.links?.distributor()?.name,
+                handoff: selfSupplied,
+                warehouseProven: staffedHub,
+                spawnEnergy: this.room.energyAvailable,
+                controllerLink: this.links?.controller?.id,
+                workers: workerTarget,
+                repairers: Number(repair),
+                groundHaulers: Math.max(carriers + extras, throughput)
+            };
         if (extras || throughput > carriers)
             p.need(
                 'hauler',
@@ -474,7 +510,7 @@ export class RoomEconomy {
         }
         if (this.caretaker === creep) {
             if (amount(creep)) return act(creep, 'upgradeController', this.room.controller);
-            return this.gather(creep);
+            return this.links?.supplyController(creep) || this.gather(creep);
         }
         const stationed = this.early?.worker === creep;
         if (this.progress.divertToStorage(creep)) return;
@@ -501,7 +537,11 @@ export class RoomEconomy {
         const hasEnergy = () =>
             this.stock.some((s) => this.freight.supply(s, RESOURCE_ENERGY) > 0) ||
             this.supplies(RESOURCE_ENERGY).length > 0;
-        if (this.summary.health !== 'stable' || !this.residents('hauler').length || !hasEnergy()) {
+        if (
+            this.summary.health !== 'stable' ||
+            (!this.residents('hauler').length && !this.links?.distributor()) ||
+            !hasEnergy()
+        ) {
             const target = this.fillTarget(creep);
             if (target && this.freight.deliver(creep, target, RESOURCE_ENERGY)) return;
         }
@@ -763,7 +803,9 @@ export class RoomEconomy {
         if (this.rescueWorker === undefined) this.rescueWorker = this.emergencyUpgrader() || null;
         if (creep === this.rescueWorker) {
             this.summary.emergencyUpgrader = creep.name;
-            return amount(creep) ? act(creep, 'upgradeController', this.room.controller) : this.gather(creep);
+            return amount(creep)
+                ? act(creep, 'upgradeController', this.room.controller)
+                : this.links?.supplyController(creep) || this.gather(creep);
         }
         switch (creep.memory.colony.role) {
             case 'worker':
@@ -779,6 +821,10 @@ export class RoomEconomy {
                 return this.miner(creep);
             case 'driller':
                 return this.miner(creep, true);
+            case 'distributor':
+                return runDistributor(this, creep);
+            case 'repairer':
+                return runRepairer(this, creep);
             case 'hauler':
             case 'courier':
                 return this.hauler(creep);

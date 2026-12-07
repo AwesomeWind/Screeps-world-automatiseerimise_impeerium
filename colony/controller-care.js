@@ -22,7 +22,9 @@ export function controllerCaretaker(ctx) {
             window.stockIn < window.previousStockIn / 2 ||
             (window.netStock < 0 && window.stockIn < window.stockOut / 2));
     const local = (c) => c.room.name === ctx.room.name;
-    const missingSupply = !ctx.residents('miner').some(local) || !ctx.residents('hauler').some(local);
+    const missingSupply =
+        !ctx.residents('miner').some(local) ||
+        (!ctx.residents('hauler').some(local) && !ctx.links?.distributor());
     const reason = recentThreat
         ? 'recent_attack'
         : fallingIncome

@@ -274,7 +274,7 @@ export function planCity(ctx) {
         '|' +
         (origin ? tile(origin.x, origin.y) : '-');
     const topology = signature();
-    if (!layout.audit || layout.topology !== topology || layout.linkLevel !== room.controller.level) {
+    if (!layout.audit || layout.topology !== topology || layout.linkLevel !== room.controller.level || !!layout.specialLinkPlan !== !!policy.specialists) {
         const planned = layout.cells.filter((c) => c.type === 'lab');
         // Older generated layouts had either ten labs or none. Preserve custom partial plans.
         if (!fresh && origin && (planned.length === 0 || (layout.labAccess && planned.length < 10))) {
@@ -289,6 +289,7 @@ export function planCity(ctx) {
         }
         planEnergyLinks(ctx, layout.cells, occupied);
         layout.linkLevel = room.controller.level;
+        layout.specialLinkPlan = !!policy.specialists;
         layout.audit = auditBlueprint(ctx, layout.cells, origin);
         layout.topology = signature();
     }

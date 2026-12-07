@@ -16,6 +16,7 @@ export function earlyUpgrade(ctx) {
         delete memory.earlyUpgrade;
         return;
     }
+    const relay = ctx.links?.controller && ctx.links?.distributor();
     const workers = ctx.residents('worker').filter((c) => c.room.name === room.name);
     const carriers = ctx.residents('hauler').filter((c) => c.room.name === room.name);
     const available = carriers.filter(
@@ -39,8 +40,7 @@ export function earlyUpgrade(ctx) {
         ctx.byType(STRUCTURE_EXTENSION).length < CONTROLLER_STRUCTURES[STRUCTURE_EXTENSION][2] ||
         !ctx.sources.every((s) => miners.some((c) => c.memory.colony.source === s.id)) ||
         workers.length < 2 ||
-        carriers.length < 2 ||
-        !available.length
+        (!relay && (carriers.length < 2 || !available.length))
     ) {
         if (memory.earlyUpgrade) delete memory.earlyUpgrade.workerId;
         return;
@@ -102,7 +102,9 @@ class ControllerStation {
         );
     }
     waitForFuel(creep) {
-        if (!this.feeder || !this.canWorkHere(creep)) return false;
+        if (!this.canWorkHere(creep)) return false;
+        if (this.ctx.links?.supplyController(creep)) return true;
+        if (!this.feeder) return false;
         const ctrl = this.ctx.room.controller;
         const m = creep.memory.colony;
         m.upgradeWait ??= Game.time;

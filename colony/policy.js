@@ -23,6 +23,7 @@ const defaults = {
     industry: true,
     trade: true,
     localTasks: 'observe',
+    specialists: false,
     purchaseMode: 'observe',
     purchaseBudget: 0,
     purchaseDealLimit: 0,
