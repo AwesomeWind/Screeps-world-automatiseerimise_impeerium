@@ -55,6 +55,9 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
     )
         ? require('./private-lifecycle.cjs')(server, snap, variant)
         : null;
+    const procurement = ['procurement-observe', 'procurement-buy'].includes(variant)
+        ? require('./private-procurement.cjs')(server, snap, home, variant)
+        : null;
     const knownCreeps = new Set(
         Object.values(snap.rooms).flatMap((r) =>
             r.objects.filter((o) => o.type === 'creep').map((o) => o._id)
@@ -110,6 +113,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
                 variant === 'retire-roads' ||
                 variant === 'remove-roads' ||
                 lifecycle ||
+                procurement ||
                 care,
             'Unknown replica variant'
         );
@@ -180,12 +184,20 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
             trade: false
         });
     if (lifecycle) await lifecycle.setup(bot);
+    if (procurement) await procurement.setup(bot);
     await env.set(env.keys.GAMETIME, snap.end);
     await env.set(
         env.keys.MEMORY + bot.id,
         JSON.stringify({
             creeps: snap.creeps,
-            colony: { rooms, strategy: snap.strategy, intel: {}, operations: {}, boosts: {} }
+            colony: {
+                rooms,
+                strategy: snap.strategy,
+                intel: {},
+                operations: {},
+                boosts: {},
+                priceRules: procurement?.rules
+            }
         })
     );
     await server.start();
@@ -228,7 +240,18 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         const [samples, logs] = await Promise.all([
             db['rooms.objects'].find({
                 room: { $in: names },
-                type: { $in: ['creep', 'source', 'controller', 'container', 'link', 'storage', 'terminal'] }
+                type: {
+                    $in: [
+                        'creep',
+                        'source',
+                        'controller',
+                        'container',
+                        'link',
+                        'storage',
+                        'terminal',
+                        ...(procurement ? ['lab', 'factory'] : [])
+                    ]
+                }
             }),
             env.hmget(env.keys.ROOM_EVENT_LOG, names)
         ]);
@@ -239,6 +262,10 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
                 m = metrics[n],
                 ctrl = objects.find((o) => o.type === 'controller');
             assert.equal(ctrl?.user, bot.id, 'lost room ' + n);
+            if (procurement && n === home) {
+                procurement.events(i, JSON.parse(raw || '[]'), C, byId);
+                if (i % 5 === 0) procurement.sample(i, objects, JSON.parse(await bot.memory).colony);
+            }
             if (lifecycle && n === home) lifecycle.events(i, JSON.parse(raw || '[]'), C, byId);
             if (care && n === home) await care.sample(i, ctrl, JSON.parse(raw || '[]'), bot);
             if (race && n === target) {
@@ -488,6 +515,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         cpu: state.cpuHistory.summary
     };
     if (lifecycle) result.lifecycle = await lifecycle.finish(state);
+    if (procurement) result.procurement = await procurement.finish(bot, state);
     if (process.env.REPLICA_RESULT)
         fs.writeFileSync(process.env.REPLICA_RESULT, JSON.stringify(result, null, 2));
     console.log(

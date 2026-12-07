@@ -1,6 +1,7 @@
 import { accountItems } from './account-policy.js';
 import { available, quoteSide, ACCOUNT_QUOTE_INTERVAL } from './account-market.js';
-import { affordable, reagents } from './industry.js';
+import { reagents } from './industry.js';
+import { affordable } from './terminal-market.js';
 
 const raw = new Set([
     'energy',
@@ -220,7 +221,9 @@ export class MarketPricing {
             if (key === 'discount' && value > 0 && value <= 1) next.discount = value;
             else if (key === 'manual' && !categories.has(scope) && !accountItems.includes(scope))
                 next.manual = value;
-            else throw Error('Use discount for categories; account item floors use configureAccount');
+            else if (key === 'maxBuy' && !categories.has(scope) && !accountItems.includes(scope))
+                next.maxBuy = value;
+            else throw Error('Use discount for categories; account item rules use configureAccount');
         }
         rules[scope] = next;
         return { ...next };

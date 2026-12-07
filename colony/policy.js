@@ -22,6 +22,9 @@ const defaults = {
     protectLastSpawn: true,
     industry: true,
     trade: true,
+    purchaseMode: 'observe',
+    purchaseBudget: 0,
+    purchaseCreditReserve: 0,
     reaction: 'OH',
     commodity: 'battery',
     stockTarget: 1000,
@@ -58,6 +61,8 @@ function check(key, value) {
     if (key === 'portalRoom' && value && !roomName(value)) throw Error('Invalid portal destination room');
     if (key === 'portalShard' && value && !/^[a-zA-Z0-9_-]{1,64}$/.test(value))
         throw Error('Invalid portal shard');
+    if (key === 'purchaseMode' && !['observe', 'buy', 'disabled'].includes(value))
+        throw Error('Invalid purchase mode');
     if (key === 'roadRemoval' && !['disabled', 'observe', 'decay', 'remove'].includes(value))
         throw Error('Invalid road removal mode');
     if (key === 'portalMode' && !['off', 'survey', 'named'].includes(value))

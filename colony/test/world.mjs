@@ -58,6 +58,7 @@ export function reset() {
         CONSTRUCTION_COST_ROAD_WALL_RATIO: 150,
         TERRAIN_MASK_WALL: 1,
         ORDER_BUY: 'buy',
+        ORDER_SELL: 'sell',
         RESOURCE_ENERGY: 'energy',
         BUILD_POWER: 5,
         WORK: 'work',

@@ -1,5 +1,9 @@
 import { amount, free } from './logistics.js';
+import { Procurement } from './procurement.js';
+import { affordable } from './terminal-market.js';
 import { available } from './account-market.js';
+
+export { affordable } from './terminal-market.js';
 
 let reactionTable, recipes;
 export function reagents(product) {
@@ -28,6 +32,7 @@ class Industry {
         this.used = new Set();
         this.waiting = new Set();
         this.protected = {};
+        this.inputs = {};
         this.report = ctx.summary.industry = {};
     }
     total(res) {
@@ -36,9 +41,15 @@ class Industry {
     protect(res, n) {
         this.protected[res] = (this.protected[res] || 0) + n;
     }
-    load(to, res, target) {
+    fieldStock(res) {
+        return this.ctx.bins.reduce((n, b) => n + amount(b, res), 0);
+    }
+    requestInput(res, quantity) {
+        if (res !== RESOURCE_ENERGY) this.inputs[res] = (this.inputs[res] || 0) + quantity;
+    }
+    load(to, res, target, includeBins = false) {
         let left = Math.min(free(to, res), target - amount(to, res));
-        for (const from of this.ctx.stock) {
+        for (const from of includeBins ? [...this.ctx.stock, ...this.ctx.bins] : this.ctx.stock) {
             const available =
                 res === RESOURCE_ENERGY
                     ? Math.min(
@@ -57,12 +68,12 @@ class Industry {
         const dest = this.ctx.stock.find((s) => free(s, res) > 0 && s.id !== from.id);
         this.ctx.freight.order(from, dest, res, amount(from, res));
     }
-    prepareLab(lab, res, n, reorderAt = n) {
+    prepareLab(lab, res, n, reorderAt = n, includeBins = false) {
         if (lab.mineralType && lab.mineralType !== res) {
             this.empty(lab, lab.mineralType);
             return false;
         }
-        if (amount(lab, res) < reorderAt) this.load(lab, res, Math.min(3000, n));
+        if (amount(lab, res) < reorderAt) this.load(lab, res, Math.min(3000, n), includeBins);
         return true;
     }
     labBatch(goal, target, lot) {
@@ -197,12 +208,13 @@ class Industry {
         const { a, b, outputs } = best;
         // Serve the emptier input first. Bound the replenishment order to about two carrier loads.
         const refill = Math.max(5, Math.min(remaining, lot * 2));
+        for (const res of inputs) this.requestInput(res, refill);
         const pair = [
             [a, inputs[0]],
             [b, inputs[1]]
         ].sort(([l, r], [k, s]) => amount(l, r) - amount(k, s));
         const ready = pair
-            .map(([l, r]) => this.prepareLab(l, r, refill, Math.max(5, refill / 2)))
+            .map(([l, r]) => this.prepareLab(l, r, refill, Math.max(5, refill / 2), true))
             .every(Boolean);
         let batches = Math.min(
             Math.floor(amount(a, inputs[0]) / 5),
@@ -286,7 +298,9 @@ class Industry {
         let ready = true;
         for (const [res, n] of Object.entries(recipe.components)) {
             this.protect(res, n * batches);
-            if (amount(f, res) < n * Math.max(1, Math.floor(preload / 2))) this.load(f, res, n * preload);
+            this.requestInput(res, n * preload);
+            if (amount(f, res) < n * Math.max(1, Math.floor(preload / 2)))
+                this.load(f, res, n * preload, res !== RESOURCE_ENERGY);
             if (amount(f, res) < n) ready = false;
         }
         this.report.factoryState = !ready ? 'waiting_inputs' : f.cooldown ? 'cooldown' : 'ready';
@@ -336,21 +350,10 @@ class Industry {
     }
 }
 
-export function affordable(max, energy, res, from, to) {
-    let lo = 0,
-        hi = Math.floor(max);
-    while (lo < hi) {
-        const mid = Math.ceil((lo + hi) / 2);
-        if (Game.market.calcTransactionCost(mid, from, to) + (res === RESOURCE_ENERGY ? mid : 0) <= energy)
-            lo = mid;
-        else hi = mid - 1;
-    }
-    return lo;
-}
-
 export class Production {
     constructor(state, contexts) {
         this.contexts = contexts;
+        this.procurement = new Procurement(state, contexts);
         this.boosts = state.boosts;
         this.incoming = new Map();
         this.received = new Map();
@@ -365,6 +368,18 @@ export class Production {
     }
     trade(ctx) {
         const industry = this.plans.get(ctx);
+        if (industry && this.procurement.run(ctx, industry, this.received, this.incoming)) {
+            const receipt = ctx.summary.procurement.receipt;
+            if (receipt?.tick === Game.time && receipt.status !== 'rejected') {
+                const id = ctx.room.terminal.id;
+                this.incoming.set(id, (this.incoming.get(id) || 0) + receipt.quantity);
+                this.received.set(
+                    id + receipt.resource,
+                    (this.received.get(id + receipt.resource) || 0) + receipt.quantity
+                );
+            }
+            return;
+        }
         if (
             industry &&
             ctx.stock.includes(ctx.room.terminal) &&

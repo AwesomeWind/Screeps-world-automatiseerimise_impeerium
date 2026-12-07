@@ -194,6 +194,23 @@ Colony.priceRule('Z', null)                 // 删除单品例外，重新继承
 - `floor.bases` 给出适用底线，`floor.source` 为决定本批底价的来源，`quote.net` 为本批预计净收入。房间商品按买单深度扣运输能量，使用该房 energyPrice 折算 credits，并共享可用于运输的能量预算。机会成本按相同产量比较直接原料；不足一个 Factory 批次时按整批成品数摊分。天然原料按原料处理，具有 Lab 配方的化合物按 Lab 路线估算。此成本未含工人、CPU 和建筑占用。
 - `verdict` 为 sell、wait 或 observe；`permission` 单独列出原有卖出权限。sell 仅表示评估达标。缺少报价深度、可出售库存或可靠价格依据时报告具体原因。跨多张买单的估值是假定后续仍有当前报价的估算，原 Bot 的执行入口每次只处理一张订单。
 
+## 生产补货
+
+生产模块按当前反应批次和工厂预装需求提出非能量原料缺口。计算会扣除房内可用库存、运输工已装载的原料、矿旁容器库存和本 tick 已安排到达的同种资源。可从容器取得的原料会进入工业运输队列。
+
+`Colony.status(room).procurement` 显示缺口、最近报价、剩余预算和成交回执。默认 `purchaseMode: 'observe'` 只查卖单。设置 `disabled` 可关闭报价。要允许某房主动买入，需要配置其累计预算和具体原料的含运费单价上限，再切换为 `buy`。
+
+```js
+Colony.priceRule('H', { maxBuy: 0.6 })
+Colony.set('purchaseBudget', 60, 'W49N41')
+Colony.set('purchaseCreditReserve', 100, 'W49N41')
+Colony.set('purchaseMode', 'buy', 'W49N41')
+```
+
+示例数值来自私服，线上价格和预算需另行确定。`purchaseBudget` 是该房累计可支出的 credits，调高时仍会扣除历史实付。`purchaseCreditReserve` 是本次采购后要留在账户里的余额。`maxBuy` 是同种资源跨房间共用的单价上限，比较时把 Terminal 能量运费按 `energyPrice` 折算成 credits。报价还受剩余缺口、卖单数量、Terminal 空间和房间储能底线限制。能量与账号道具不在此采购入口。
+
+采购优先级在既有房间卖出之前。Terminal 冷却时等待，缺运费能量时通过现有运输队列补给。采购回执通过 `Game.market.incomingTransactions` 核对，按实际成交数量记账。收不到匹配回执时保留预算占用并暂停该房继续下单。
+
 ## 验收复跑
 
 仓库根目录运行 `npm test` 执行新旧回归。运行 `npm run build:colony` 后可用隔离私服对同一产物结算游戏 tick。Linux/WSL 下把引擎依赖安装到独立目录：
