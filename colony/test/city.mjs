@@ -33,7 +33,7 @@ structure(labRoom, 'spawn');
 loop();
 assert.ok(Memory.colony.rooms[labRoom.name].layout.cells.filter((c) => c.type === 'lab').length >= 3);
 assert.ok(Memory.colony.rooms[labRoom.name].layout.cells.some((c) => c.type === 'road'));
-// Loaded trips through an unplanned corridor should earn a road. Standing still must not.
+// Repeated detours outside a service route are telemetry only.
 const { creep } = await import('./world.mjs');
 const runner = creep(labRoom, 'runner', [CARRY, MOVE]);
 runner.store.energy = 50;
@@ -42,7 +42,8 @@ for (let i = 0; i < 32; i++) {
     Game.time++;
     loop();
 }
-assert.ok(Colony.status(labRoom.name).planning.trafficRoads > 0);
+assert.equal(Colony.status(labRoom.name).planning.trafficRoads, 0);
+assert.ok(!labRoom.sites.some(s=>s.t==='road' && s.x===8 && s.y===8));
 const observed = Memory.colony.rooms[labRoom.name].traffic;
 assert.ok(!observed[408].usefulVisits, 'full-speed loaded hauler on plains earns no movement bonus');
 const slow = creep(labRoom, 'slow', [WORK, WORK, CARRY, MOVE]);

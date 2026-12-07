@@ -1,3 +1,4 @@
+import { roadNetwork } from './road-network.js';
 import { labPads, auditBlueprint } from './blueprint.js';
 import { planEnergyLinks } from './links.js';
 const tile = (x, y) => x * 50 + y;
@@ -219,6 +220,7 @@ function recordTraffic(ctx) {
         if (x < 2 || y < 2 || x > 47 || y > 47) continue;
         const key = tile(x, y),
             mem = creep.memory.colony;
+
         const load = creep.store.getUsedCapacity();
         if (!ctx.construction.young || (mem.role === 'hauler' && !mem.operation))
             recordRoadBenefit(ctx, creep, key, load, traffic);
@@ -227,6 +229,10 @@ function recordTraffic(ctx) {
         mem.lastTile = key;
         mem.lastRoom = ctx.room.name;
         const entry = (traffic[key] ||= { visits: 0 });
+        if (entry.since == null || Game.time - entry.since >= 300) {
+            entry.since = Game.time;
+            entry.visits = 0;
+        }
         entry.visits = Math.min(entry.visits + 1, 100);
         entry.last = Game.time;
     }
@@ -247,7 +253,14 @@ export function planCity(ctx) {
     const layout = memory.layout;
     const origin = ctx.spawns[0]?.pos || layout.cells.find((c) => c.type === 'spawn');
     const fixed = [...ctx.structures, ...ctx.sites]
-        .map((o) => o.structureType + tile(o.pos.x, o.pos.y) + (o.my ? 'm' : '') + (o.isPublic ? 'p' : ''))
+        .map(
+            (o) =>
+                o.structureType +
+                tile(o.pos.x, o.pos.y) +
+                (o.progressTotal != null ? 's' : '') +
+                (o.my ? 'm' : '') +
+                (o.isPublic ? 'p' : '')
+        )
         .sort()
         .join(',');
     const signature = () =>
@@ -276,23 +289,59 @@ export function planCity(ctx) {
         layout.topology = signature();
     }
     report.blueprint = layout.audit;
-    const roadPads = new Set(memory.layout.cells.map((c) => tile(c.x, c.y)));
-    const extra = [];
     for (const [key, entry] of Object.entries(traffic)) {
-        if (Game.time - entry.last > 300) {
-            delete traffic[key];
-            continue;
-        }
-        if (
-            (entry.visits >= 8 || (entry.usefulVisits >= 8 && Game.time - entry.usefulSince < 300)) &&
-            !roadPads.has(Number(key)) &&
-            fits('road', occupied.get(Number(key)))
-        ) {
-            extra.push({ type: 'road', x: Math.floor(key / 50), y: key % 50 });
-        }
+        if (Game.time - entry.last > 300) delete traffic[key];
     }
-    report.trafficRoads = extra.length;
-    let cells = [...extra, ...memory.layout.cells];
+    const linkMask = ctx.sources.map((src) => Number(!!ctx.links?.proven(src))).join('');
+    if (
+        !memory.roadAudit ||
+        !memory.network ||
+        memory.network.audit !== layout.audit.tick ||
+        memory.network.linkMask !== linkMask
+    ) {
+        const network = roadNetwork(ctx, ctx.spawns[0]?.pos);
+        memory.network = { ...network, audit: layout.audit.tick, linkMask };
+        const old = memory.roadAudit;
+        memory.roadAudit = {
+            since: old?.since ?? Game.time,
+            lastTick: Game.time,
+            jams: old?.jams || 0,
+            windowStart: old?.windowStart ?? Game.time,
+            lastUse: Object.fromEntries(network.bypass.map((k) => [k, old?.lastUse?.[k] ?? Game.time]))
+        };
+    }
+    const net = memory.network;
+    const audit = memory.roadAudit;
+    const quiet = net.bypass.filter((k) => Game.time - Math.max(audit.since, audit.lastUse[k]) >= 3000);
+    audit.retiring = policy.retireRoads && !ctx.hostiles.length ? quiet : [];
+    report.network = {
+        tick: net.tick,
+        jams: audit.jams || 0,
+        planned: net.tiles.length,
+        starter: net.starter,
+        shared: net.shared.length,
+        bypass: net.bypass,
+        quiet,
+        retiring: audit.retiring,
+        services: net.services.map(({ kind, id, state, steps, swamps }) => ({
+            kind,
+            id,
+            state,
+            steps,
+            swamps
+        }))
+    };
+    const roads = net.tiles.map((k) => ({ type: 'road', x: Math.floor(k / 50), y: k % 50 }));
+    const hasRoadBlueprint = layout.cells.some((c) => c.type === 'road');
+    report.trafficRoads = roads.filter((c) => {
+        const use = traffic[tile(c.x, c.y)];
+        return use?.usefulVisits >= 8 && Game.time - use.usefulSince < 300;
+    }).length;
+    const buildings = layout.cells.filter((c) => c.type !== 'road');
+    let cells = [
+        ...buildings,
+        ...(room.controller.level >= 2 && (!ctx.roads || hasRoadBlueprint) ? roads : [])
+    ];
     if (ctx.roads?.enabled && policy.buildSites > 0) {
         const reserved = new Set(
             memory.layout.cells
@@ -303,7 +352,9 @@ export function planCity(ctx) {
             ctx.structures.filter((s) => s.structureType === 'road').map((s) => tile(s.pos.x, s.pos.y))
         );
         const natural = [room.controller, ...ctx.sources, ...ctx.minerals];
+        const allowed = new Set(net.tiles);
         const canPlace = (p) =>
+            allowed.has(tile(p.x, p.y)) &&
             p.x > 1 &&
             p.y > 1 &&
             p.x < 48 &&
@@ -313,7 +364,7 @@ export function planCity(ctx) {
             !reserved.has(tile(p.x, p.y)) &&
             fits('road', occupied.get(tile(p.x, p.y)));
         const segment = ctx.roads.pickSegment(canPlace, paved);
-        cells = [...segment, ...memory.layout.cells.filter((c) => c.type !== 'road')];
+        cells = [...segment, ...buildings];
     }
     ctx.construction.open(cells, occupied, report);
     ctx.summary.planning = memory.planning = report;

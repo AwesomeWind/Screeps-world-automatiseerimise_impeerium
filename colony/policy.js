@@ -14,6 +14,7 @@ const defaults = {
     defenders: 1,
     buildSites: 3,
     fortifyEarly: false,
+    retireRoads: false,
     protectLastSpawn: true,
     industry: true,
     trade: true,

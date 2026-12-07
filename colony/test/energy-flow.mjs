@@ -147,3 +147,21 @@ r.getTerrain = () => ({ get: (x, y) => (x === 19 && y === 20 ? 0 : TERRAIN_MASK_
 economy = ctx();
 economy.planPopulation();
 assert.ok(!economy.population.queue.some((q) => q.reason === 'unused_source_energy'));
+
+reset();
+const wetRoom = room('W5N5', 2);
+structure(wetRoom, 'spawn', { energy: 300 });
+const wetBin = structure(wetRoom, 'container', {}, 20, 19);
+wetBin.store = store({ energy: 1250 }, 2000);
+const wetMemory = {
+    network: { shared: [], services: [{ source: wetRoom.find(FIND_SOURCES)[0].id, steps: 16, swamps: 11 }] }
+};
+for (let i = 0; i < 25; i++) {
+    Game.time++;
+    economy = new RoomEconomy(wetRoom, [], { reserveEnergy: 12000 }, wetMemory, true);
+}
+assert.equal(
+    economy.flow.fields[0].stats.pressure,
+    true,
+    'start hauling before the container fills during a slow round trip'
+);

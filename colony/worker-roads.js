@@ -14,7 +14,10 @@ export class WorkerRoads {
             segment: [],
             window: newWindow(Game.time)
         };
-        this.enabled = Game.time - this.state.since >= 300;
+        this.enabled =
+            Game.time - this.state.since >= 300 ||
+            ctx.memory.network?.starter != null ||
+            !!ctx.memory.network?.shared.length;
         ctx.summary.workerRoads = {
             mode: this.enabled ? 'pave' : 'observe',
             window: this.state.window,
@@ -121,6 +124,19 @@ export class WorkerRoads {
             hub = ctx.spawns[0].pos;
         for (const k of Object.keys(s.heat)) if (Game.time - s.heat[k].last > 600) delete s.heat[k];
         s.segment = s.segment.filter((k) => !paved.has(k) && canPlace(point(k)));
+        const predicted = ctx.memory.network?.starter;
+        if (
+            !s.started &&
+            !s.committed &&
+            predicted != null &&
+            !paved.has(predicted) &&
+            canPlace(point(predicted))
+        ) {
+            s.segment = [predicted];
+            s.freightTile = predicted;
+            s.allowance = 1500;
+            s.started = true;
+        }
         const hasSite = ctx.sites.some(
             (site) => site.structureType === STRUCTURE_ROAD && s.segment.includes(key(site.pos))
         );
@@ -135,7 +151,11 @@ export class WorkerRoads {
             let best,
                 bestScore = 0;
             for (const [k, traffic] of Object.entries(ctx.memory.traffic || {})) {
-                if (!(traffic.haulerSavings >= 12) || Game.time - traffic.usefulSince >= 300) continue;
+                if (
+                    !(traffic.haulerSavings >= 12 && traffic.usefulVisits >= 8) ||
+                    Game.time - traffic.usefulSince >= 300
+                )
+                    continue;
                 const cell = Number(k),
                     pos = point(cell);
                 if (paved.has(cell) || !canPlace(pos)) continue;
@@ -179,7 +199,8 @@ export class WorkerRoads {
                 });
                 return path.length && range(path[path.length - 1], target.pos) <= 3 ? path.map(key) : [];
             };
-            const controller = route(ctx.room.controller);
+            const service = ctx.memory.network?.services.find((item) => item.kind === 'controller');
+            const controller = service ? service.missing || [] : route(ctx.room.controller);
             const builds = jobs.slice(0, 3).map((j) => route(j, controller));
             const building = new Set(builds.flat()),
                 upgrading = new Set(controller);
@@ -199,7 +220,7 @@ export class WorkerRoads {
                             ctrl = Math.max(ctrl, h.controller * weight);
                         }
                     const shared =
-                        building.has(k) && upgrading.has(k)
+                        (building.has(k) && upgrading.has(k)) || ctx.memory.network?.shared.includes(k)
                             ? 3
                             : upgrading.has(k) && build > 0
                               ? 2
@@ -208,7 +229,14 @@ export class WorkerRoads {
                                 : 0;
                     const factor = ctx.room.getTerrain().get(pos.x, pos.y) & TERRAIN_MASK_SWAMP ? 5 : 1;
                     if ((s.allowance || 0) < 300 && (!starter || !shared || factor !== 1)) continue;
-                    const score = (build + ctrl) / factor;
+                    // Complete a missing controller approach before ordinary RCL3 fortification can start.
+                    const controllerGap =
+                        ctx.room.controller.level >= 3 &&
+                        path === controller &&
+                        i === 0 &&
+                        s.allowance >= 300 * factor;
+                    const forecast = controllerGap ? 8 : shared && factor === 1 ? 3 : 0;
+                    const score = Math.max((build + ctrl) / factor, forecast);
                     if (score < (shared ? 3 : 8)) continue;
                     const connected = i === 0 || paved.has(path[i - 1]);
                     choices.push({ path, i, k, shared, connected, score, controller: upgrading.has(k) });

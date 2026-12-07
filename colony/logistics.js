@@ -11,6 +11,46 @@ export const nearest = (creep, objects) =>
         null
     );
 
+// Let a loaded resident favor the retained trunk. A failed step yields to ordinary pathfinding.
+export function moveLocal(creep, target, range, reusePath = 7) {
+    const memory = creep.memory.colony;
+    const options = { reusePath, maxRooms: 1, range };
+    if (reusePath) routeOptions(creep, target, memory, options);
+    const code = creep.moveTo(target, options);
+    if (options.costCallback && code === OK)
+        memory.roadMove = { tick: Game.time, key: creep.pos.x * 50 + creep.pos.y, target: target.id };
+    return code;
+}
+
+function routeOptions(creep, target, memory, options) {
+    const room = creep.room;
+    const state = Memory.colony?.rooms?.[room.name];
+    const net = state?.network;
+    if (!net || !amount(creep) || memory.operation || !net.bypass.length) return;
+    const k = creep.pos.x * 50 + creep.pos.y;
+    const previous = memory.roadMove;
+    if (
+        previous?.tick === Game.time - 1 &&
+        previous.key === k &&
+        previous.target === target.id &&
+        !creep.fatigue
+    ) {
+        options.reusePath = 0;
+        delete memory.roadMove;
+        if (state.roadAudit) state.roadAudit.jams = (state.roadAudit.jams || 0) + 1;
+        return;
+    }
+    options.costCallback = (name, costs) => {
+        if (name !== room.name) return costs;
+        for (const n of net.bypass) {
+            const x = Math.floor(n / 50),
+                y = n % 50;
+            if (costs.get(x, y) === 1) costs.set(x, y, 2);
+        }
+        return costs;
+    };
+}
+
 export function act(creep, method, target, ...args) {
     if (!target || !approachable(creep, target)) return;
     const result = creep[method](target, ...args);
@@ -19,11 +59,7 @@ export function act(creep, method, target, ...args) {
     let moveResult;
     const range = ['build', 'repair', 'upgradeController', 'rangedAttack'].includes(method) ? 3 : 1;
     if (result === ERR_NOT_IN_RANGE) {
-        moveResult = creep.moveTo(target, {
-            reusePath: previous ? 0 : 7,
-            maxRooms: 1,
-            range
-        });
+        moveResult = moveLocal(creep, target, range, previous ? 0 : 7);
     }
     if (moveResult === ERR_NO_PATH && target.id) {
         const failures = (memory.noPath ||= {});

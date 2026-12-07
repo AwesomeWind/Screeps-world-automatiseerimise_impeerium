@@ -1,4 +1,4 @@
-import { amount, free, approachable, nearest } from './logistics.js';
+import { amount, free, approachable, nearest, moveLocal } from './logistics.js';
 
 // All observations belong to one room. The completed window remains available through Colony.status().
 export class EnergyFlow {
@@ -30,7 +30,17 @@ export class EnergyFlow {
             const { source, bins, drops, stats } = field;
             field.available =
                 bins.reduce((n, b) => n + amount(b), 0) + drops.reduce((n, d) => n + d.amount, 0);
-            const high = bins.some((b) => amount(b) >= 1500) || drops.some((d) => d.amount >= 500);
+            // Leave room for production during a round trip and the 25-tick pressure check.
+            const route = ctx.roads && ctx.memory.network?.services.find((s) => s.source === source.id);
+            const lead = route
+                ? ((2 * route.steps + 4 * route.swamps + 25) * (source.energyCapacity || 3000)) / 300
+                : 0;
+            const high =
+                bins.some(
+                    (b) =>
+                        amount(b) >=
+                        Math.max(500, Math.min(1500, amount(b) + free(b, RESOURCE_ENERGY) - lead))
+                ) || drops.some((d) => d.amount >= 500);
             stats.highTicks = high ? (consecutive ? stats.highTicks || 0 : 0) + 1 : 0;
             if (!consecutive || field.available < 500) stats.pressure = false;
             if (stats.highTicks >= 25) stats.pressure = true;
@@ -124,8 +134,11 @@ export class EnergyFlow {
         if (!room.getEventLog) return;
         const w = this.state.window;
         for (const e of room.getEventLog()) {
-            if (w.harvested != null && e.event === EVENT_HARVEST &&
-                this.fields.some(f => f.source.id === e.data.targetId))
+            if (
+                w.harvested != null &&
+                e.event === EVENT_HARVEST &&
+                this.fields.some((f) => f.source.id === e.data.targetId)
+            )
                 w.harvested += e.data.amount;
             const station = this.ctx.memory.earlyUpgrade;
             if (
@@ -201,8 +214,7 @@ export class EnergyFlow {
             .map((t) => Game.getObjectById(t.target))
             .filter(Boolean);
         const anchor = nearest(creep, jobs) || nearest(creep, ctx.sites) || ctx.spawns[0];
-        if (anchor && creep.pos.getRangeTo(anchor) > 3)
-            creep.moveTo(anchor, { range: 3, reusePath: 7, maxRooms: 1 });
+        if (anchor && creep.pos.getRangeTo(anchor) > 3) moveLocal(creep, anchor, 3);
     }
     collect(creep) {
         const { ctx } = this;

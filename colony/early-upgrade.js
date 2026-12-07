@@ -1,7 +1,7 @@
-import { amount, nearest, approachable } from './logistics.js';
+import { amount, nearest, approachable, moveLocal } from './logistics.js';
 
 function approach(creep, target, range) {
-    const result = creep.moveTo(target, { range, maxRooms: 1, reusePath: 7 });
+    const result = moveLocal(creep, target, range);
     return result === OK || result === ERR_TIRED;
 }
 

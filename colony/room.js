@@ -2,6 +2,7 @@ import { Freight, act, amount, free, nearest, approachable } from './logistics.j
 import { Population, canServe } from './population.js';
 import { EnergyFlow } from './energy-flow.js';
 import { WorkerRoads } from './worker-roads.js';
+import { observeRoadUse } from './road-network.js';
 import { Construction } from './construction.js';
 import { NewRoomUpkeep } from './upkeep.js';
 import { EnergyLinks } from './links.js';
@@ -31,6 +32,7 @@ export class RoomEconomy {
         this.population = new Population(this);
         this.summary = { tick: Game.time, energy: this.energy, controllerAccess };
         this.construction = new Construction(this);
+        observeRoadUse(this);
         if (this.spawns.length && !room.storage && room.controller.level >= 2 && room.controller.level <= 3)
             this.roads = new WorkerRoads(this);
         if (this.roads && !this.construction.alert) this.upkeep = new NewRoomUpkeep(this);
@@ -491,6 +493,26 @@ export class RoomEconomy {
         ));
     }
     repairGoal(s) {
+        if (s.structureType === STRUCTURE_ROAD && this.policy.retireRoads && !this.hostiles.length) {
+            const k = s.pos.x * 50 + s.pos.y,
+                audit = this.memory.roadAudit;
+            if (
+                audit?.lastTick === Game.time &&
+                audit.retiring?.includes(k) &&
+                Game.time - audit.lastUse[k] >= 3000 &&
+                !this.room.find(FIND_MY_CREEPS).some((c) => c.pos.getRangeTo(s) === 0)
+            ) {
+                if (this.intactNetwork == null) {
+                    const roads = new Set(
+                        this.structures
+                            .filter((o) => o.structureType === STRUCTURE_ROAD)
+                            .map((o) => o.pos.x * 50 + o.pos.y)
+                    );
+                    this.intactNetwork = this.memory.network.protectedTiles.every((n) => roads.has(n));
+                }
+                if (this.intactNetwork) return 0;
+            }
+        }
         return Math.min(
             s.hitsMax * 0.65,
             [STRUCTURE_RAMPART, STRUCTURE_WALL].includes(s.structureType) ? 50000 : Infinity

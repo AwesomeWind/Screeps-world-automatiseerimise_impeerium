@@ -26,7 +26,9 @@ async function setTerrain(server, room, terrain, mode) {
         const hits = C.ROAD_HITS * C.CONSTRUCTION_COST_ROAD_SWAMP_RATIO;
         for (let x = 11; x <= 21; x++)
             await server.world.addRoomObject(room, 'road', x, 24, {
-                hits, hitsMax: hits, nextDecayTime: C.ROAD_DECAY_TIME
+                hits,
+                hitsMax: hits,
+                nextDecayTime: C.ROAD_DECAY_TIME
             });
     }
 }
@@ -178,6 +180,8 @@ module.exports = async function stress(server, bot, room, terrain, mode) {
         sourceUnworked: 0
     };
     const marks = result.milestones;
+    const lastLoad = new Map();
+    const completed = new Set();
     const [spawn] = await db['rooms.objects'].find({ room, type: 'spawn' });
     const [source] = await db['rooms.objects'].find({ room, type: 'source' });
     const [tower] = await db['rooms.objects'].find({ room, type: 'tower' });
@@ -195,6 +199,22 @@ module.exports = async function stress(server, bot, room, terrain, mode) {
         const ctrl = objects.find((o) => o.type === 'controller');
         assert.equal(ctrl.user, bot.id);
         const units = objects.filter((o) => o.type === 'creep' && o.user === bot.id && !o.spawning);
+        for (const unit of units) {
+            if (!unit.name.startsWith('hauler')) continue;
+            const key = unit.x * 50 + unit.y;
+            const from = lastLoad.get(unit.name);
+            if (from != null && from !== key && completed.has(key)) {
+                marks.firstLoadedRoad ??= tick;
+                result.loadedCrossings = (result.loadedCrossings || 0) + 1;
+            }
+            if (unit.store?.energy) lastLoad.set(unit.name, key);
+            else lastLoad.delete(unit.name);
+        }
+        completed.clear();
+        for (const o of objects) {
+            if (o.type === 'road') completed.add(o.x * 50 + o.y);
+            if (o.type === 'constructionSite' && o.structureType === 'road') marks.firstRoadSite ??= tick;
+        }
         if (!recovery && !siege && ctrl.level >= 2) marks.rcl2 ??= tick;
         if ((recovery || siege) && ctrl.level < 4) marks.downgrade ??= tick;
         if (
@@ -236,7 +256,10 @@ module.exports = async function stress(server, bot, room, terrain, mode) {
             if (e.event === C.EVENT_BUILD) {
                 result.build += e.data.amount;
                 // All builders in these fixtures are unboosted; one build progress costs one energy.
-                if (e.data.structureType === 'road') result.roadEnergy += e.data.amount;
+                if (e.data.structureType === 'road') {
+                    marks.firstRoadBuild ??= tick;
+                    result.roadEnergy += e.data.amount;
+                }
             }
             if (e.event === C.EVENT_UPGRADE_CONTROLLER) {
                 result.upgrade += e.data.amount;

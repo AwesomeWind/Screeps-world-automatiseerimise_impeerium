@@ -79,7 +79,7 @@ console.log('PASS shared worker approach, single road builder and controller res
 mem.workerRoads.segment = [];
 delete mem.workerRoads.committed;
 mem.workerRoads.allowance = 1500;
-mem.traffic = { 916: { haulerSavings: 50, usefulSince: Game.time, last: Game.time } };
+mem.traffic = { 916: { haulerSavings: 50, usefulVisits: 8, usefulSince: Game.time, last: Game.time } };
 r.getTerrain = () => ({ get: (x, y) => (x === 18 && y === 16 ? TERRAIN_MASK_SWAMP : 0) });
 assert.ok(
     context()

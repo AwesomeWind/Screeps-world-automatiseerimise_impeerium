@@ -20,7 +20,8 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
     }
     const first = snap.rooms[home].objects.find((x) => x.type === 'controller');
     const owner = first.user;
-    const care = ['care-peace', 'care-routine', 'care-income', 'care-threat', 'care-blocked'].includes(variant) &&
+    const care =
+        ['care-peace', 'care-routine', 'care-income', 'care-threat', 'care-blocked'].includes(variant) &&
         require('./private-controller-care.cjs')(server, snap, home, variant.slice(5));
     let weakSource, weakMiner;
     const handover = {};
@@ -40,7 +41,27 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         weakMiner.body = ['work', 'work', 'carry', 'move'].map((type) => ({ type, hits: 100 }));
         Object.assign(weakMiner, { hits: 400, hitsMax: 400, storeCapacity: 50, ageTime: snap.end + 1200 });
         weakMiner.store.energy = Math.min(50, weakMiner.store.energy || 0);
-    } else assert.ok(!variant || variant === 'rcl3' || care, 'Unknown replica variant');
+    } else if (variant === 'retire-roads') {
+        // Avoid generating trips to repair the very roads under observation. Keep normal freight running.
+        for (const road of snap.rooms.W49N42.objects.filter((o) => o.type === 'road')) {
+            road.hits = road.hitsMax;
+            road.nextDecayTime = snap.end + ticks + 1;
+        }
+    } else if (variant === 'parallel-gap' || variant === 'bridge-gap') {
+        // Remove only from the isolated input copy. Retain either one or zero of the seven parallel tiles.
+        const side = snap.rooms.W49N42;
+        const gap = new Set(Array.from({ length: 7 }, (_, i) => 1732 + 49 * i));
+        if (variant === 'parallel-gap') gap.delete(1879);
+        const count = side.objects.length;
+        side.objects = side.objects.filter((o) => o.type !== 'road' || !gap.has(o.x * 50 + o.y));
+        assert.equal(count - side.objects.length, gap.size);
+        for (const k of gap)
+            side.memory.traffic[k] = { visits: 100, last: snap.end, usefulVisits: 8, usefulSince: snap.end };
+    } else
+        assert.ok(
+            !variant || variant === 'rcl3' || variant === 'retire-roads' || care,
+            'Unknown replica variant'
+        );
     const target = names[1],
         race = variant === 'rcl3';
     if (race) assert.equal(snap.rooms[target].objects.find((o) => o.type === 'controller').level, 2);
@@ -76,6 +97,8 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
             build: 0,
             upgrade: 0,
             repairEnergy: 0,
+            roadBuild: 0,
+            hauling: 0,
             spawnEnergy: 0,
             workers: {},
             sourceHarvest: {},
@@ -91,6 +114,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
     // Outside rooms, account services and the official order book are outside this two-room fixture.
     for (const n of names)
         Object.assign((snap.strategy.rooms[n] ||= {}), {
+            ...(variant === 'retire-roads' ? { retireRoads: true } : {}),
             scout: false,
             raidLimit: 0,
             remoteLimit: 0,
@@ -113,14 +137,34 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         workerTicks = 0,
         upgradeWorkerTicks = 0;
     let finalUpgraders = [];
+    let retirement;
+    if (variant === 'retire-roads') assert.ok(ticks >= 3300);
     for (let i = 1; i <= ticks; i++) {
         if (care) await care.before(i);
+        if (variant === 'retire-roads' && i === 3151) {
+            const state = JSON.parse(await bot.memory).colony.rooms[target];
+            const eligible = state.roadAudit.retiring;
+            assert.ok(eligible.length, 'no quiet road: ' + JSON.stringify(state.roadAudit));
+            const objects = await world.roomObjects(target);
+            const probe = objects.find((o) => o.type === 'road' && eligible.includes(o.x * 50 + o.y));
+            assert.ok(probe);
+            retirement = {
+                x: probe.x,
+                y: probe.y,
+                eligible: eligible.length,
+                protected: state.network.protectedTiles
+            };
+            await db['rooms.objects'].update(
+                { _id: probe._id },
+                { $set: { hits: 1, nextDecayTime: snap.end + i + 35 } }
+            );
+        }
         await server.tick();
         // Sample both rooms in two RPCs after settlement. Static structures need no per-tick reread.
         const [samples, logs] = await Promise.all([
             db['rooms.objects'].find({
                 room: { $in: names },
-                type: { $in: ['creep', 'source', 'controller', 'container', 'link', 'storage','terminal'] }
+                type: { $in: ['creep', 'source', 'controller', 'container', 'link', 'storage', 'terminal'] }
             }),
             env.hmget(env.keys.ROOM_EVENT_LOG, names)
         ]);
@@ -141,12 +185,14 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
                         .map((e) => e.objectId);
             }
             const units = objects.filter((o) => o.type === 'creep' && !o.spawning && o.user === bot.id);
-            const storage=objects.find(o=>o.type==='storage');
-            if(storage){
-                const terminal=samples.find(o=>o.room===n && o.type==='terminal');
-                const reserve=snap.strategy.rooms[n]?.reserveEnergy ?? snap.strategy.overrides.reserveEnergy ?? 12000;
-                if((storage.store.energy||0)+(terminal?.store.energy||0)>=reserve){
-                    m.reserveTicks++;m.firstReserve??=i;
+            const storage = objects.find((o) => o.type === 'storage');
+            if (storage) {
+                const terminal = samples.find((o) => o.room === n && o.type === 'terminal');
+                const reserve =
+                    snap.strategy.rooms[n]?.reserveEnergy ?? snap.strategy.overrides.reserveEnergy ?? 12000;
+                if ((storage.store.energy || 0) + (terminal?.store.energy || 0) >= reserve) {
+                    m.reserveTicks++;
+                    m.firstReserve ??= i;
                 }
             }
             if (race)
@@ -205,6 +251,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
                 const w = m.workers[a?.name];
                 if (e.event === C.EVENT_BUILD) {
                     m.build += v;
+                    if (e.data.structureType === 'road') m.roadBuild += v;
                     if (w) w.build += v;
                 }
                 if (e.event === C.EVENT_UPGRADE_CONTROLLER) {
@@ -217,6 +264,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
                     if (w) w.repair += e.data.energySpent || 0;
                 }
                 if (e.event !== C.EVENT_TRANSFER || e.data.resourceType !== 'energy') continue;
+                if (a?.type === 'creep' && a.name.startsWith('hauler-')) m.hauling += v;
                 if (a?.type === 'creep' && a.name.startsWith('miner-') && b?.type === 'link')
                     m.minedToLink += v;
                 if (handover.name && a?.name === handover.name && b?.type === 'link') handover.fed ||= i;
@@ -266,7 +314,55 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
     if (race) assert.ok(milestone, 'RCL3 deadline not reached within ' + ticks + ' ticks');
     const state = JSON.parse(await bot.memory).colony;
     const station = state.rooms[target].earlyUpgrade;
-    for (const n of names) metrics[n].links = state.rooms[n].summary.links;
+    for (const n of names) {
+        const final = await world.roomObjects(n);
+        const oldRoads = new Set(
+            snap.rooms[n].objects.filter((o) => o.type === 'road').map((o) => o.x * 50 + o.y)
+        );
+        const roads = final.filter((o) => o.type === 'road');
+        metrics[n].roadAudit = {
+            initial: oldRoads.size,
+            end: roads.length,
+            added: roads.filter((o) => !oldRoads.has(o.x * 50 + o.y)).map((o) => [o.x, o.y]),
+            sites: final
+                .filter((o) => o.type === 'constructionSite' && o.structureType === 'road')
+                .map((o) => [o.x, o.y, o.progress]),
+            network: state.rooms[n].planning?.network
+        };
+        if (n === target && (variant === 'parallel-gap' || variant === 'bridge-gap')) {
+            // Verify connectivity from settled objects, independently of the planner's own report.
+            const near = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) <= 1;
+            const queue = [final.find((o) => o.type === 'storage')];
+            const remaining = new Set(roads);
+            for (const point of queue) {
+                for (const road of remaining) {
+                    if (!near(point, road)) continue;
+                    remaining.delete(road);
+                    queue.push(road);
+                }
+            }
+            const bin = final.find((o) => o.type === 'container' && o.x === 28 && o.y === 23);
+            assert.ok(bin && queue.some((p) => near(p, bin)), 'lost paved access to the source bin');
+            const audit = metrics[n].roadAudit;
+            audit.binConnected = true;
+            if (state.rooms[n].network) {
+                assert.equal(audit.added.length, variant === 'bridge-gap' ? 1 : 0);
+                assert.deepEqual(audit.sites, [], 'an unnecessary second lane is still queued');
+            }
+        }
+        metrics[n].links = state.rooms[n].summary.links;
+    }
+    if (retirement) {
+        const roads = new Set(
+            (await world.roomObjects(target)).filter((o) => o.type === 'road').map((o) => o.x * 50 + o.y)
+        );
+        assert.ok(
+            retirement.protected.every((k) => roads.has(k)),
+            'a protected route was lost'
+        );
+        assert.ok(!roads.has(retirement.x * 50 + retirement.y), 'unused road was renewed or rebuilt');
+        metrics[target].roadAudit.decayed = [retirement.x, retirement.y];
+    }
     const result = {
         from: snap.end,
         ...(care ? { controllerCare: care.records } : {}),

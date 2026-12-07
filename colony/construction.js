@@ -115,8 +115,11 @@ export class Construction {
         const ctx = this.ctx;
         if (type === 'spawn') return !ctx.spawns.length || (!this.young && !this.alert) ? 0 : 6;
         if (type === 'tower' && !ctx.byType('tower').length) return this.alert ? 1 : 6;
-        if ((type==='storage' && ctx.progress?.goal==='build_storage') ||
-            (type==='terminal' && ctx.progress?.goal==='build_terminal')) return 5;
+        if (
+            (type === 'storage' && ctx.progress?.goal === 'build_storage') ||
+            (type === 'terminal' && ctx.progress?.goal === 'build_terminal')
+        )
+            return 5;
         if (type === 'rampart' || type === 'constructedWall') {
             const dependency = type === 'rampart' ? this.coverDependency(pos) : 'perimeter';
             if (dependency === 'future') return Infinity;
@@ -277,7 +280,16 @@ export class Construction {
             const k = tile(c.x, c.y);
             const unlock = c.type === 'lab' && rank === reactionLabRank;
             if (c.type === 'lab' && labOpen && (!unlock || unlockOpen)) continue;
-            if (this.young && !managed && c.type === 'road' && ordinaryRoadOpen) continue;
+            if (c.type === 'road' && (!ctx.residents('worker').length || (!managed && ordinaryRoadOpen)))
+                continue;
+            if (
+                this.young &&
+                !managed &&
+                c.type === 'road' &&
+                limit > 1 &&
+                report.placed + ctx.sites.length >= limit - 1
+            )
+                continue;
             if (managed && c.type === 'road') {
                 const cost = room.getTerrain().get(c.x, c.y) & TERRAIN_MASK_SWAMP ? 1500 : 300;
                 if (
