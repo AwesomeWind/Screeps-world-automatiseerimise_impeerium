@@ -305,7 +305,13 @@ class Industry {
             this.factory();
         }
         const { room, policy, freight, canInvest, energy } = this.ctx;
-        if (canInvest && room.storage && room.terminal) {
+        if (
+            canInvest &&
+            room.storage &&
+            room.terminal &&
+            this.ctx.stock.includes(room.storage) &&
+            this.ctx.stock.includes(room.terminal)
+        ) {
             const fuel = Math.min(
                 5000 - amount(room.terminal),
                 energy - policy.reserveEnergy,

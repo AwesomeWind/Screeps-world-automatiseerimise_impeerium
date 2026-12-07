@@ -181,6 +181,35 @@ export function labPads(ctx, cells, center, candidates, occupied) {
     return { slots: fixed, lanes: serviceLanes(dist, fixed) || [] };
 }
 
+// Check the completed layout and all existing service positions before clearing the old tile.
+export function previewMove(ctx, obj, dest, openLab) {
+    const origin = ctx.spawns.find((s) => s !== obj)?.pos || ctx.spawns[0]?.pos;
+    const { cells, audit } = ctx.memory.layout;
+    const type = obj.structureType;
+    const next = cells.filter((c) => !(c.type === type && near(c, obj.pos) === 0));
+    next.push({ type, ...dest });
+    const future = { ...ctx, structures: ctx.structures.filter((o) => o !== obj) };
+    const after = auditBlueprint(future, next, origin);
+    if (openLab && !after.services.some((s) => s.type === 'lab' && near(s, openLab) === 0 && s.steps != null))
+        return false;
+    if (after.reactionOutputs < audit.reactionOutputs) return false;
+    const grid = access(obstacles(future, next), origin);
+    if (stepsTo(grid, dest, 1) == null) return false;
+    const before = access(obstacles(ctx, cells), origin);
+    const targets = [
+        ...future.structures.filter(
+            (o) => (o.my || o.structureType === 'container') && !['rampart', 'road'].includes(o.structureType)
+        ),
+        ...ctx.sources,
+        ...ctx.minerals,
+        ctx.room.controller
+    ];
+    return targets.every((o) => {
+        const range = o === ctx.room.controller ? 3 : 1;
+        return stepsTo(before, o.pos, range) == null || stepsTo(grid, o.pos, range) != null;
+    });
+}
+
 export function auditBlueprint(ctx, cells, origin) {
     const dist = access(obstacles(ctx, cells), origin);
     const missing = {},

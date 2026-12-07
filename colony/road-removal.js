@@ -1,3 +1,5 @@
+import { safeRoom } from './lifecycle-policy.js';
+
 const tile = (pos) => pos.x * 50 + pos.y;
 const minimumIdleTicks = 1000;
 
@@ -34,13 +36,8 @@ export function manageRoadRemoval(ctx, report) {
     status.removed = state.removed;
     if (mode !== 'observe' && mode !== 'remove') return;
     if (
-        !room.controller?.my ||
-        !ctx.controllerAccess ||
-        ctx.construction.alert ||
-        ctx.summary.health !== 'stable' ||
-        room.controller.ticksToDowngrade < 3000 ||
+        !safeRoom(ctx) ||
         ctx.construction.young ||
-        !ctx.spawns.length ||
         audit.lastTick !== Game.time ||
         state.last?.outcome === 'unconfirmed' ||
         state.last?.outcome === 'pending'

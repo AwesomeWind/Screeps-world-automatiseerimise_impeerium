@@ -1,4 +1,7 @@
+import { lifecycleDefaults, checkLifecycleMode } from './lifecycle-policy.js';
+
 const defaults = {
+    ...lifecycleDefaults,
     remoteLimit: 0,
     colonyLimit: 0,
     colonyTarget: '',
@@ -47,6 +50,7 @@ function check(key, value) {
         (!Number.isFinite(value) || value < 0 || (key !== 'energyPrice' && !Number.isSafeInteger(value)))
     )
         throw Error('Invalid quantity: ' + key);
+    checkLifecycleMode(key, value);
     if (key === 'reaction' && !Object.values(REACTIONS).some((row) => Object.values(row).includes(value)))
         throw Error('Unknown reaction');
     if (key === 'commodity' && !has(COMMODITIES, value)) throw Error('Unknown commodity');

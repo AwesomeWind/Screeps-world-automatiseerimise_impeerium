@@ -112,6 +112,8 @@ export class Construction {
         });
     }
     rank(type, pos) {
+        const job = this.ctx.memory.lifecycle?.job;
+        if (job?.to && job.type === type && job.to.x === pos.x && job.to.y === pos.y && !this.alert) return 3;
         const ctx = this.ctx;
         if (type === 'spawn') return !ctx.spawns.length || (!this.young && !this.alert) ? 0 : 6;
         if (type === 'tower' && !ctx.byType('tower').length) return this.alert ? 1 : 6;

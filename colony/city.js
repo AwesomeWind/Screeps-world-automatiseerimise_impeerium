@@ -1,4 +1,5 @@
-import { manageRoadRemoval, roadMode } from './road-removal.js';
+import { BuildingLifecycle } from './building-lifecycle.js';
+import { roadMode } from './road-removal.js';
 import { roadNetwork } from './road-network.js';
 import { labPads, auditBlueprint } from './blueprint.js';
 import { planEnergyLinks } from './links.js';
@@ -369,7 +370,9 @@ export function planCity(ctx) {
         const segment = ctx.roads.pickSegment(canPlace, paved);
         cells = [...segment, ...buildings];
     }
-    ctx.construction.open(cells, occupied, report);
-    manageRoadRemoval(ctx, report);
+    const lifecycle = new BuildingLifecycle(ctx);
+    lifecycle.run(report);
+    ctx.construction.open(cells.filter((c) => lifecycle.allow(c)), occupied, report);
+    lifecycle.roads(report);
     ctx.summary.planning = memory.planning = report;
 }

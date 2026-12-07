@@ -2,6 +2,7 @@ import { Freight, act, amount, free, nearest, approachable } from './logistics.j
 import { Population, canServe } from './population.js';
 import { EnergyFlow } from './energy-flow.js';
 import { WorkerRoads } from './worker-roads.js';
+import { offline } from './building-lifecycle.js';
 import { roadMode } from './road-removal.js';
 import { observeRoadUse } from './road-network.js';
 import { Construction } from './construction.js';
@@ -14,20 +15,24 @@ import { controllerCaretaker } from './controller-care.js';
 export class RoomEconomy {
     constructor(room, members, policy, memory, controllerAccess) {
         Object.assign(this, { room, members, policy, memory, controllerAccess });
+        this.hostiles = room.find(FIND_HOSTILE_CREEPS);
         this.structures = room.find(FIND_STRUCTURES);
         this.owned = this.structures.filter((s) => s.my && (!s.isActive || s.isActive()));
         this.spawns = this.byType(STRUCTURE_SPAWN);
         this.sources = room.find(FIND_SOURCES);
         this.minerals = room.find(FIND_MINERALS);
         this.sites = room.find(FIND_MY_CONSTRUCTION_SITES);
-        this.hostiles = room.find(FIND_HOSTILE_CREEPS);
-        this.bins = this.structures.filter((s) => s.structureType === STRUCTURE_CONTAINER);
+        this.bins = this.structures.filter(
+            (s) => s.structureType === STRUCTURE_CONTAINER && !offline(this, s)
+        );
         this.loose = [
             ...room.find(FIND_DROPPED_RESOURCES),
             ...room.find(FIND_TOMBSTONES),
             ...room.find(FIND_RUINS)
         ];
-        this.stock = [room.storage, room.terminal].filter((s) => s && s.my && (!s.isActive || s.isActive()));
+        this.stock = [room.storage, room.terminal].filter(
+            (s) => s && s.my && !offline(this, s) && (!s.isActive || s.isActive())
+        );
         this.energy = this.stock.reduce((n, s) => n + amount(s), 0);
         this.freight = new Freight(room, members);
         this.population = new Population(this);
@@ -64,7 +69,7 @@ export class RoomEconomy {
         }
     }
     byType(type) {
-        return this.owned.filter((s) => s.structureType === type);
+        return this.owned.filter((s) => s.structureType === type && !offline(this, s));
     }
     industrialStock(res) {
         // Game stores are a tick snapshot, including material in transit between production buildings.
@@ -388,7 +393,10 @@ export class RoomEconomy {
         const fill = (types) =>
             nearest(
                 creep,
-                this.owned.filter((s) => types.includes(s.structureType) && this.freight.space(s, res) > 0)
+                this.owned.filter(
+                    (s) =>
+                        types.includes(s.structureType) && !offline(this, s) && this.freight.space(s, res) > 0
+                )
             );
         return (
             (this.hostiles.length && fill([STRUCTURE_TOWER])) ||
@@ -494,6 +502,15 @@ export class RoomEconomy {
         ));
     }
     repairGoal(s) {
+        if (
+            this.memory.lifecycle?.retired[s.id] &&
+            !this.construction.alert &&
+            !(
+                s.structureType === STRUCTURE_RAMPART &&
+                this.structures.some((o) => o !== s && o.my && o.pos.x === s.pos.x && o.pos.y === s.pos.y)
+            )
+        )
+            return 0;
         if (
             s.structureType === STRUCTURE_ROAD &&
             roadMode(this.policy) === 'decay' &&

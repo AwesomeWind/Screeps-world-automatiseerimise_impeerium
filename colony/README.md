@@ -98,6 +98,31 @@ Colony.boost('worker-name', 'LH') // 给有相应身体部件的 creep 登记 bo
 - 工业从可用建筑、配方、原料及身体部件判断可执行性。高级商品需要已获得相应等级及效果的 Factory。Terminal 优先支援其他房间的能源和工业原料，出售再核对库存和交易能耗。
 - 实现入口为 `main.js`。策略、房间经济、人口、运输、城市、远征和工业分别位于同目录的模块。使用 `Memory.colony` 保存战略、布局、情报、行动和房间摘要。
 
+## 建筑生命周期
+
+`Colony.lifecycle(room)` 返回该房间的持久状态，包括评估清单 `review`、封闭 Lab 的修复建议 `proposal`、当前操作 `job`、上次结果 `last`、退役对象 `retired` 和不再自动重建的原位置 `excluded`。每房同一时刻只处理一项操作。各策略默认 `observe`，也可设为 `disabled`。道路继续遵循 `roadRemoval`，与其他建筑共用房间安全检查。
+
+| 策略 | 可授权动作 | 额外保护 |
+| --- | --- | --- |
+| `siteLifecycle` | `cancel` | 只撤本人指定的工地，保留无 Spawn 房间的 Spawn 工地 |
+| `rampartLifecycle`、`containerLifecycle` | `retire`、`remove`、`migrate` | 保护现有建筑的罩、缺少替代运输的矿旁容器受保护 |
+| `extensionLifecycle` | `remove`、`migrate` | 保留最后一座。授权 migrate 后会自动寻找迁走挡路 Extension 可恢复服务的 Lab |
+| `towerLifecycle`、`linkLifecycle`、`labLifecycle`、`factoryLifecycle` | `remove`、`migrate` | 保护最后一座塔、Link 接收端和已验证的矿点链路、进行中的合成批次与待处理 boost |
+| `spawnLifecycle`、`storageLifecycle`、`terminalLifecycle` | `migrate` | 禁止单独拆除，要求备用 Spawn 或另一座可用仓储设施 |
+
+除上述自动疏通 Lab 和道路策略外，评估建议都需显式指定对象。先设置房间级对应权限，再调用 `Colony.lifecycle(room, { action, id, confirm: id, to })`。目标必须来自该房间，迁移需提供同房间新坐标 `to: {x, y}`。查看预案只需执行以下命令。
+
+```js
+Colony.lifecycle('W49N41')
+Colony.policy('W49N41').values.extensionLifecycle
+```
+
+- `cancel` 撤销工地，`retire` 暂停补给和常规维修，让建筑自然衰减，`remove` 先清库存再拆除。三者均阻止同类建筑在原位自动重建。主动移除不可撤回。
+- `migrate` 预检目的地、交通、反应范围和配额。有余量时先建新再拆旧，满额时需要先腾出名额，期间会暂时损失对应能力。迁移清空由物流模块处理，库存、缺少接收仓、建筑忙碌、遇敌或保级可阻止拆除。已确认拆除后即使权限收回也继续补建。迁移按游戏规则重新建造，旧对象 ID 会改变。
+- `job.hold` 给出等待原因。发出拆除、撤销和建造请求后会在后续规划轮核实。未确认的拆除不会自动重放。工地未确认或被拒时，核实空位后可用 `{action:'retrySite', id, confirm:id}` 重新授权建造。
+- 尚未发出施工或拆除请求时，`{action:'abort', id}` 中止任务并暂停自动迁移，`{action:'resume'}` 重新开放自动评估。`{action:'restore', id}` 解除对应旧 ID 的退役及重建限制，不能复原已拆建筑。上述对象均为 `Colony.lifecycle(room, command)` 的第二个参数。
+- 迁移会消耗建造资源。主仓与终端、工厂、Lab 等高风险设施应先确认库存接收空间和停产影响。不同建筑的测试覆盖范围见[私服验收记录](../docs/superpowers/evidence/2026-12-07-building-lifecycle.md)。
+
 ## 分片预算、权限与殖民名额
 
 `Colony.runtime()` 返回当前分片、控制器权限、CPU 窗口摘要和账户殖民名额。CPU 每 25 个样本更新一次摘要，保存最近 951–1000 个样本（首次启动逐步积累）。查看 `mean`、`p95`、`bucketPerTick`、`modules` 和 `byRoom`。房间成本按负责该行动的母房归集；两项分片级开销是情报扫描和名额协调。窗口中的房间数与外矿数范围可用于选择负载相近的窗口，`missingTicks` 是窗口内缺失的 tick 数。脚本计量截至 loop 内采样点，服务器整 tick 开销应通过官方 CPU 流校验。

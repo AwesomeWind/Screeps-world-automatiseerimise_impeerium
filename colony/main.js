@@ -1,3 +1,4 @@
+import { lifecycleCommand, drainBuilding } from './building-lifecycle.js';
 import { Strategy, colonyMemory } from './policy.js';
 import { RoomEconomy } from './room.js';
 import { adopt } from './population.js';
@@ -86,6 +87,12 @@ export function loop() {
             room.name
         )
     );
+    global.Colony.lifecycle = (name, command) => {
+        const ctx = contexts.find((c) => c.room.name === name);
+        if (!ctx) throw Error('Owned room required');
+        ctx.policy = strategy.policy(name).values;
+        return lifecycleCommand(ctx, command);
+    };
     const account = new AccountResources(state, cpu, channel, contexts);
     global.Colony.configureAccount = (patch) => account.configure(patch);
     global.Colony.resolveAccount = (id) => account.resolve(id);
@@ -100,6 +107,7 @@ export function loop() {
         return view;
     };
     for (const ctx of contexts) {
+        drainBuilding(ctx);
         cpu.measure('defense', () => ctx.defend(), ctx.room.name);
         if (ctx.links) cpu.measure('links', () => ctx.links.run(), ctx.room.name);
         cpu.measure('population', () => ctx.planPopulation(), ctx.room.name);

@@ -1,0 +1,89 @@
+// A mode grants one operation on one class. Core facilities also require an exact-ID order.
+export const lifecycleActions = {
+    site: ['cancel'],
+    rampart: ['retire', 'remove', 'migrate'],
+    container: ['retire', 'remove', 'migrate'],
+    extension: ['remove', 'migrate'],
+    link: ['remove', 'migrate'],
+    lab: ['remove', 'migrate'],
+    factory: ['remove', 'migrate'],
+    tower: ['remove', 'migrate'],
+    spawn: ['migrate'],
+    storage: ['migrate'],
+    terminal: ['migrate']
+};
+export const lifecycleDefaults = Object.fromEntries(
+    Object.keys(lifecycleActions).map((type) => [type + 'Lifecycle', 'observe'])
+);
+
+export function checkLifecycleMode(key, value) {
+    if (!Object.prototype.hasOwnProperty.call(lifecycleDefaults, key)) return;
+    const type = key.slice(0, -'Lifecycle'.length);
+    if (!['disabled', 'observe', ...lifecycleActions[type]].includes(value))
+        throw Error('Invalid lifecycle operation for ' + type);
+}
+
+export const same = (a, b) => a.x === b.x && a.y === b.y;
+export const position = (p) => ({ x: p.x, y: p.y });
+export const matches = (cell, type, pos) => cell.type === type && same(cell, pos);
+export const count = (ctx, type) =>
+    ctx.structures.filter((o) => o.structureType === type && (o.my || type === 'container')).length;
+
+export function authorized(policy, job) {
+    return (
+        policy[(job.action === 'cancel' ? 'site' : job.type) + 'Lifecycle'] === job.action &&
+        (job.approved === job.id ||
+            (job.reason === 'lab_access' && job.type === 'extension' && job.action === 'migrate'))
+    );
+}
+
+export function safeRoom(ctx) {
+    return (
+        ctx.room.controller?.my &&
+        ctx.controllerAccess &&
+        !ctx.construction.alert &&
+        ctx.summary.health === 'stable' &&
+        ctx.room.controller.ticksToDowngrade >= 3000 &&
+        ctx.spawns.length &&
+        !(typeof FIND_HOSTILE_POWER_CREEPS !== 'undefined' && ctx.room.find(FIND_HOSTILE_POWER_CREEPS).length)
+    );
+}
+
+export function protectedSource(ctx, obj, job) {
+    const type = job.type;
+    if (obj.structureType !== type || (!obj.my && type !== 'container')) return 'ownership';
+    if (obj.spawning || obj.cooldown > 0 || obj.effects?.length) return 'busy';
+    if (type === 'spawn' && !ctx.spawns.some((s) => s.id !== obj.id && !s.spawning)) return 'last_spawn';
+    if (type === 'tower' && count(ctx, type) < 2) return 'last_tower';
+    if (type === 'extension' && count(ctx, type) < 2) return 'last_extension';
+    if (
+        type === 'rampart' &&
+        ctx.structures.some(
+            (o) => o !== obj && !['road', 'container'].includes(o.structureType) && same(o.pos, obj.pos)
+        )
+    )
+        return 'active_cover';
+    if (
+        type === 'container' &&
+        [...ctx.sources, ...ctx.minerals].some(
+            (s) =>
+                s.pos.getRangeTo(obj) <= 1 &&
+                !ctx.bins.some((b) => b.id !== obj.id && s.pos.getRangeTo(b) <= 1) &&
+                !ctx.links?.proven(s)
+        )
+    )
+        return 'active_mine';
+    if (
+        ['storage', 'terminal'].includes(type) &&
+        ![ctx.room.storage, ctx.room.terminal].some(
+            (o) => o?.my && o.id !== obj.id && (!o.isActive || o.isActive())
+        )
+    )
+        return 'last_depot';
+    if (type === 'lab' && (ctx.memory.labBatch || Object.keys(Memory.colony?.boosts || {}).length))
+        return 'production_busy';
+    if (type === 'link' && ctx.links?.hub?.id === obj.id) return 'active_link';
+    if (type === 'link' && ctx.sources.some((s) => s.pos.getRangeTo(obj) <= 2 && ctx.links?.proven(s)))
+        return 'active_link';
+    return null;
+}

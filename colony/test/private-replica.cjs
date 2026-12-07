@@ -50,6 +50,11 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         { db, env } = server.common.storage;
     const names = Object.keys(snap.rooms),
         home = names[0];
+    const lifecycle = ['lifecycle', 'lifecycle-observe', 'lifecycle-actions', 'lifecycle-feed'].includes(
+        variant
+    )
+        ? require('./private-lifecycle.cjs')(server, snap, variant)
+        : null;
     const knownCreeps = new Set(
         Object.values(snap.rooms).flatMap((r) =>
             r.objects.filter((o) => o.type === 'creep').map((o) => o._id)
@@ -104,6 +109,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
                 variant === 'rcl3' ||
                 variant === 'retire-roads' ||
                 variant === 'remove-roads' ||
+                lifecycle ||
                 care,
             'Unknown replica variant'
         );
@@ -173,6 +179,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
             colonyLimit: 0,
             trade: false
         });
+    if (lifecycle) await lifecycle.setup(bot);
     await env.set(env.keys.GAMETIME, snap.end);
     await env.set(
         env.keys.MEMORY + bot.id,
@@ -216,6 +223,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
             );
         }
         await server.tick();
+        if (lifecycle) await lifecycle.sample(i, bot);
         // Sample both rooms in two RPCs after settlement. Static structures need no per-tick reread.
         const [samples, logs] = await Promise.all([
             db['rooms.objects'].find({
@@ -231,6 +239,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
                 m = metrics[n],
                 ctrl = objects.find((o) => o.type === 'controller');
             assert.equal(ctrl?.user, bot.id, 'lost room ' + n);
+            if (lifecycle && n === home) lifecycle.events(i, JSON.parse(raw || '[]'), C, byId);
             if (care && n === home) await care.sample(i, ctrl, JSON.parse(raw || '[]'), bot);
             if (race && n === target) {
                 assert.ok(ctrl.level >= 2, 'controller downgraded');
@@ -478,6 +487,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         metrics,
         cpu: state.cpuHistory.summary
     };
+    if (lifecycle) result.lifecycle = await lifecycle.finish(state);
     if (process.env.REPLICA_RESULT)
         fs.writeFileSync(process.env.REPLICA_RESULT, JSON.stringify(result, null, 2));
     console.log(
