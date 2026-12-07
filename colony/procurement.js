@@ -20,7 +20,7 @@ function offer(orders, ctx, need, credits, energy, ceiling, reserved) {
             continue;
         const limit = Math.min(
             need.gap,
-            maxLot,
+            Math.min(maxLot, ctx.policy.purchaseLot ?? maxLot),
             need.space,
             available(order) - (reserved.get(order.id) || 0),
             Math.floor((credits + 1e-9) / order.price)
@@ -139,6 +139,12 @@ export class Procurement {
             view.reason = state.receipt.status;
             return false;
         }
+        const limitReached =
+            ctx.policy.purchaseDealLimit > 0 && (state.submissions || 0) >= ctx.policy.purchaseDealLimit;
+        if (mode === 'buy' && limitReached) {
+            view.reason = 'deal_limit';
+            return false;
+        }
         const budget = Math.max(0, ctx.policy.purchaseBudget - state.spent);
         const cash = Math.max(
             0,
@@ -202,6 +208,7 @@ export class Procurement {
         const p = view.plan;
         const receipt = (state.receipt = { ...p, status: 'submitted', tick: Game.time });
         view.receipt = receipt;
+        state.submissions = (state.submissions || 0) + 1;
         try {
             receipt.code = Game.market.deal(p.order, p.quantity, ctx.room.name);
             if (receipt.code !== OK) {

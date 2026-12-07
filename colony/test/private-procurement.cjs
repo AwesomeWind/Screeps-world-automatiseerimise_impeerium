@@ -26,7 +26,8 @@ module.exports = function procurement(server, snap, room, mode) {
     const vendorRoom = 'W49N43';
     const openingCredits = 500;
     const price = 0.5;
-    const budget = 60;
+    const budget = 65;
+    const lot = 120;
     const done = {};
     let id, seller, sellerTerminal;
     let lastStock = {};
@@ -36,6 +37,8 @@ module.exports = function procurement(server, snap, room, mode) {
         async setup(bot) {
             Object.assign(snap.strategy.rooms[room], {
                 purchaseBudget: budget,
+                purchaseDealLimit: 1,
+                purchaseLot: lot,
                 purchaseCreditReserve: 100,
                 ...(active ? { purchaseMode: 'buy' } : {})
             });
@@ -147,11 +150,13 @@ module.exports = function procurement(server, snap, room, mode) {
                 );
                 assert.equal(receipt?.status, 'confirmed');
                 assert.equal(receipt.order, id);
-                assert.equal(receipt.quantity, budget / price);
-                assert.equal(receipt.credits, budget);
+                assert.equal(receipt.quantity, lot);
+                assert.equal(receipt.credits, lot * price);
+                assert.equal(mem.procurement.submissions, 1);
+                assert.equal(mem.summary.procurement.reason, 'deal_limit');
                 assert.equal(receipt.fee, Math.ceil(receipt.quantity * (1 - Math.exp(-2 / 30))));
                 assert.equal(done.terminal.quantity, receipt.quantity);
-                assert.equal(credits, openingCredits - budget);
+                assert.equal(credits, openingCredits - lot * price);
                 assert.equal(remaining, 1000 - receipt.quantity);
                 assert.equal(outgoing, remaining);
                 assert.ok(done.terminal.i < done.labDelivery.i && done.labDelivery.i < done.reaction.i);

@@ -24,6 +24,8 @@ const defaults = {
     trade: true,
     purchaseMode: 'observe',
     purchaseBudget: 0,
+    purchaseDealLimit: 0,
+    purchaseLot: 5000,
     purchaseCreditReserve: 0,
     reaction: 'OH',
     commodity: 'battery',

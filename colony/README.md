@@ -207,7 +207,9 @@ Colony.set('purchaseCreditReserve', 100, 'W49N41')
 Colony.set('purchaseMode', 'buy', 'W49N41')
 ```
 
-示例数值来自私服，线上价格和预算需另行确定。`purchaseBudget` 是该房累计可支出的 credits，调高时仍会扣除历史实付。`purchaseCreditReserve` 是本次采购后要留在账户里的余额。`maxBuy` 是同种资源跨房间共用的单价上限，比较时把 Terminal 能量运费按 `energyPrice` 折算成 credits。报价还受剩余缺口、卖单数量、Terminal 空间和房间储能底线限制。能量与账号道具不在此采购入口。
+示例数值来自私服，线上价格和预算需另行确定。`purchaseBudget` 是该房累计可支出的 credits，调高时仍会扣除历史实付。`purchaseDealLimit` 可限制该房累计发送的成交请求次数，默认 0 代表由预算限制。设置 1 后，首笔即使部分成交也会占用该次请求。`purchaseLot` 限制单笔购买数量，默认 5000。
+
+`purchaseCreditReserve` 是本次采购后要留在账户里的余额。`maxBuy` 是同种资源跨房间共用的单价上限，比较时把 Terminal 能量运费按 `energyPrice` 折算成 credits。报价还受剩余缺口、卖单数量、Terminal 空间和房间储能底线限制。能量与账号道具不在此采购入口。
 
 采购优先级在既有房间卖出之前。Terminal 冷却时等待，缺运费能量时通过现有运输队列补给。采购回执通过 `Game.market.incomingTransactions` 核对，按实际成交数量记账。收不到匹配回执时保留预算占用并暂停该房继续下单。
 

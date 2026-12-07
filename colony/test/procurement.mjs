@@ -154,6 +154,37 @@ assert.equal(purchase.run(rooms[0], plan, new Map(), new Map()), true);
 assert.equal(purchase.run(rooms[1], plan, new Map(), new Map()), false);
 assert.equal(rooms[1].summary.procurement.reason, 'credits_reserved');
 
+// A room with a one-deal cap cannot spend its leftover budget on another shipment.
+const once = candidate('W2N3');
+once.policy.purchaseDealLimit = 1;
+once.policy.purchaseLot = 40;
+once.policy.purchaseBudget = 100;
+Game.market.credits = 150;
+const one = new Procurement({ priceRules: { H: { maxBuy: 0.45 } } }, [once]);
+assert.equal(one.run(once, plan, new Map(), new Map()), true);
+assert.equal(once.memory.procurement.submissions, 1);
+const request = once.memory.procurement.receipt;
+assert.equal(request.quantity, 40);
+Game.time++;
+Game.market.incomingTransactions = [
+    {
+        transactionId: 'one-deal',
+        time: request.tick,
+        resourceType: 'H',
+        from: request.from,
+        to: once.room.name,
+        amount: request.quantity / 2,
+        order: { id: request.order, price: request.price }
+    }
+];
+const spentCalls = calls.length;
+Game.time += 30;
+const afterOne = new Procurement({ priceRules: { H: { maxBuy: 0.45 } } }, [once]);
+assert.equal(afterOne.run(once, plan, new Map(), new Map()), false);
+assert.equal(calls.length, spentCalls);
+assert.equal(once.summary.procurement.reason, 'deal_limit');
+assert.ok(once.memory.procurement.spent < once.policy.purchaseBudget);
+
 reset();
 COMMODITIES.test_product = { amount: 10, components: { Z: 25, energy: 10 } };
 const factoryRoom = room('W7N7', 8);
