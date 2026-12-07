@@ -1,3 +1,4 @@
+import { manageRoadRemoval, roadMode } from './road-removal.js';
 import { roadNetwork } from './road-network.js';
 import { labPads, auditBlueprint } from './blueprint.js';
 import { planEnergyLinks } from './links.js';
@@ -158,19 +159,20 @@ function recordSwampHaul(ctx, step, key, saved, entry) {
     ctx.pavedTraffic ||= new Set(
         ctx.structures.filter((s) => s.structureType === STRUCTURE_ROAD).map((s) => tile(s.pos.x, s.pos.y))
     );
-    if (!ctx.pavedTraffic.has(key)) {
-        field.stats.swampDelay = Game.time;
-        return;
-    }
-    const budget = ctx.roads?.state;
-    if (!(budget?.freightCredit < 1500)) return;
-    // Value time saved on a completed crossing at the observed energy carried per round-trip tick.
+    // Value a crossing at the observed energy carried per round-trip tick.
     const trip = Math.max(
         1,
         field.stats.lastTrip?.ticks || 0,
         2 * field.source.pos.getRangeTo(ctx.spawns[0])
     );
-    budget.freightCredit = Math.min(1500, budget.freightCredit + (saved * step.cargo) / trip);
+    const value = (saved * step.cargo) / trip;
+    if (!ctx.pavedTraffic.has(key)) {
+        field.stats.swampDelay = Game.time;
+        entry.haulValue = (entry.haulValue || 0) + value;
+        return;
+    }
+    const budget = ctx.roads?.state;
+    if (budget?.freightCredit < 1500) budget.freightCredit = Math.min(1500, budget.freightCredit + value);
 }
 
 // Only consecutive observed positions establish a traversal. Use the load before moving.
@@ -192,6 +194,7 @@ function recordRoadBenefit(ctx, creep, key, load, traffic) {
                 e.usefulSince = Game.time;
                 e.usefulVisits = 0;
                 delete e.haulerSavings;
+                delete e.haulValue;
             }
             e.usefulVisits = Math.min(8, e.usefulVisits + 1);
             if (ctx.construction.young && factor === 10 && m.role === 'hauler' && !m.operation)
@@ -313,7 +316,7 @@ export function planCity(ctx) {
     const net = memory.network;
     const audit = memory.roadAudit;
     const quiet = net.bypass.filter((k) => Game.time - Math.max(audit.since, audit.lastUse[k]) >= 3000);
-    audit.retiring = policy.retireRoads && !ctx.hostiles.length ? quiet : [];
+    audit.retiring = roadMode(policy) === 'decay' && !ctx.construction.alert ? quiet : [];
     report.network = {
         tick: net.tick,
         jams: audit.jams || 0,
@@ -367,5 +370,6 @@ export function planCity(ctx) {
         cells = [...segment, ...buildings];
     }
     ctx.construction.open(cells, occupied, report);
+    manageRoadRemoval(ctx, report);
     ctx.summary.planning = memory.planning = report;
 }

@@ -15,6 +15,7 @@ const defaults = {
     buildSites: 3,
     fortifyEarly: false,
     retireRoads: false,
+    roadRemoval: 'observe',
     protectLastSpawn: true,
     industry: true,
     trade: true,
@@ -53,6 +54,8 @@ function check(key, value) {
     if (key === 'portalRoom' && value && !roomName(value)) throw Error('Invalid portal destination room');
     if (key === 'portalShard' && value && !/^[a-zA-Z0-9_-]{1,64}$/.test(value))
         throw Error('Invalid portal shard');
+    if (key === 'roadRemoval' && !['disabled', 'observe', 'decay', 'remove'].includes(value))
+        throw Error('Invalid road removal mode');
     if (key === 'portalMode' && !['off', 'survey', 'named'].includes(value))
         throw Error('Invalid portal mode');
     if (key === 'expansionFocus' && !['local', 'remote', 'portal'].includes(value))
@@ -85,6 +88,10 @@ export class Strategy {
                 values[key] = value;
                 sources[key] = source;
             }
+        }
+        if (values.retireRoads && sources.roadRemoval === 'default') {
+            values.roadRemoval = 'decay';
+            sources.roadRemoval = sources.retireRoads;
         }
         return { active, values, sources };
     }

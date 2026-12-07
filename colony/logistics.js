@@ -25,8 +25,8 @@ export function moveLocal(creep, target, range, reusePath = 7) {
 function routeOptions(creep, target, memory, options) {
     const room = creep.room;
     const state = Memory.colony?.rooms?.[room.name];
-    const net = state?.network;
-    if (!net || !amount(creep) || memory.operation || !net.bypass.length) return;
+    const retiring = state?.roadAudit?.retiring;
+    if (!retiring?.length || !amount(creep) || memory.operation) return;
     const k = creep.pos.x * 50 + creep.pos.y;
     const previous = memory.roadMove;
     if (
@@ -42,7 +42,7 @@ function routeOptions(creep, target, memory, options) {
     }
     options.costCallback = (name, costs) => {
         if (name !== room.name) return costs;
-        for (const n of net.bypass) {
+        for (const n of retiring) {
             const x = Math.floor(n / 50),
                 y = n % 50;
             if (costs.get(x, y) === 1) costs.set(x, y, 2);

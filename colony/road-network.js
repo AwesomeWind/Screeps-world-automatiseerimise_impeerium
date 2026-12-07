@@ -158,10 +158,11 @@ export function roadNetwork(ctx, origin) {
             }
         }
     }
+    const connected = new Set(queue);
     const bypass = [];
     for (const k of paved) {
         if (blueprint.has(k) || protectedTiles.has(k)) continue;
-        if (adjacent(k).some((n) => protectedTiles.has(n))) bypass.push(k);
+        if (connected.has(k) || adjacent(k).some((n) => protectedTiles.has(n))) bypass.push(k);
     }
     return {
         tiles: [...tiles],

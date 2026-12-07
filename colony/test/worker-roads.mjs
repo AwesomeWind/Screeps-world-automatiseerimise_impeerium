@@ -116,3 +116,46 @@ assert.ok(credit > 0, 'a settled loaded crossing earns the estimated saving');
 Game.time++;
 planCity(context());
 assert.equal(mem.workerRoads.freightCredit, credit, 'standing on a road earns nothing');
+
+mem.workerRoads.fundedFreightSite = 'first';
+mem.workerRoads.freightCredit = 1500;
+mem.workerRoads.segment = [];
+mem.traffic = {
+    917: { haulerSavings: 50, usefulVisits: 8, usefulSince: Game.time, last: Game.time, haulValue: 5 }
+};
+assert.ok(
+    !context()
+        .roads.pickSegment(() => true, new Set())
+        .some((c) => c.x === 18 && c.y === 17),
+    'past savings cannot authorize an unprofitable next crossing'
+);
+mem.workerRoads.segment = [];
+mem.traffic[917].haulValue = 150;
+assert.ok(
+    context()
+        .roads.pickSegment(() => true, new Set())
+        .some((c) => c.x === 18 && c.y === 17),
+    'allow a follow-up with a demonstrated payback'
+);
+mem.workerRoads.freightCredit = 0;
+
+// A busy worksite and its adjacent segment must not spend a second swamp tile via a different queue.
+mem.workerRoads.segment = [];
+mem.workerRoads.allowance = 1500;
+mem.workerRoads.fundedFreightSite = 'first';
+mem.workerRoads.heat = { 1224: { build: 200, controller: 200, last: Game.time } };
+mem.traffic = {};
+r.getTerrain = () => ({ get: () => TERRAIN_MASK_SWAMP });
+assert.deepEqual(
+    context().roads.pickSegment(() => true, new Set()),
+    [],
+    'an unfunded swamp tile cannot sneak into the worker queue'
+);
+r.getTerrain = () => ({ get: (x) => (x < 24 ? TERRAIN_MASK_SWAMP : 0) });
+assert.deepEqual(
+    context()
+        .roads.pickSegment(() => true, new Set())
+        .map((p) => p.x),
+    [24],
+    'stop the segment at the boundary of an unfunded swamp'
+);

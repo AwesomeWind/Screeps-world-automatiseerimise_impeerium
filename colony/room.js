@@ -2,6 +2,7 @@ import { Freight, act, amount, free, nearest, approachable } from './logistics.j
 import { Population, canServe } from './population.js';
 import { EnergyFlow } from './energy-flow.js';
 import { WorkerRoads } from './worker-roads.js';
+import { roadMode } from './road-removal.js';
 import { observeRoadUse } from './road-network.js';
 import { Construction } from './construction.js';
 import { NewRoomUpkeep } from './upkeep.js';
@@ -493,7 +494,11 @@ export class RoomEconomy {
         ));
     }
     repairGoal(s) {
-        if (s.structureType === STRUCTURE_ROAD && this.policy.retireRoads && !this.hostiles.length) {
+        if (
+            s.structureType === STRUCTURE_ROAD &&
+            roadMode(this.policy) === 'decay' &&
+            !this.construction.alert
+        ) {
             const k = s.pos.x * 50 + s.pos.y,
                 audit = this.memory.roadAudit;
             if (

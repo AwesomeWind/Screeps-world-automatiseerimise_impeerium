@@ -3,6 +3,47 @@ const assert = require('node:assert/strict');
 const { performance } = require('node:perf_hooks');
 const { TerrainMatrix } = require('screeps-server-mockup');
 
+// Independent of the bot: check every previously paved hub-to-service distance, including diagonal edges.
+function distances(objects) {
+    const range = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
+    const result = {};
+    for (const hub of objects.filter((o) => ['spawn', 'storage'].includes(o.type))) {
+        const roads = new Set(objects.filter((o) => o.type === 'road'));
+        const queue = [hub],
+            distance = new Map([[hub, 0]]);
+        for (const point of queue) {
+            for (const road of roads) {
+                if (range(point, road) > 1) continue;
+                roads.delete(road);
+                distance.set(road, distance.get(point) + 1);
+                queue.push(road);
+            }
+        }
+        for (const target of objects) {
+            if (
+                ![
+                    'source',
+                    'mineral',
+                    'controller',
+                    'container',
+                    'spawn',
+                    'storage',
+                    'terminal',
+                    'extension',
+                    'link',
+                    'tower',
+                    'factory',
+                    'lab'
+                ].includes(target.type)
+            )
+                continue;
+            const point = queue.find((p) => range(p, target) <= (target.type === 'controller' ? 3 : 1));
+            if (point) result[hub._id + '/' + target._id] = distance.get(point);
+        }
+    }
+    return result;
+}
+
 module.exports = async function replica(server, bundle, file, ticks, variant) {
     const snap = JSON.parse(fs.readFileSync(file, 'utf8')),
         world = server.world,
@@ -59,7 +100,11 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
             side.memory.traffic[k] = { visits: 100, last: snap.end, usefulVisits: 8, usefulSince: snap.end };
     } else
         assert.ok(
-            !variant || variant === 'rcl3' || variant === 'retire-roads' || care,
+            !variant ||
+                variant === 'rcl3' ||
+                variant === 'retire-roads' ||
+                variant === 'remove-roads' ||
+                care,
             'Unknown replica variant'
         );
     const target = names[1],
@@ -99,6 +144,12 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
             repairEnergy: 0,
             roadBuild: 0,
             hauling: 0,
+            hauledToStorage: 0,
+            carrierTicks: 0,
+            loadedTicks: 0,
+            loadedStalls: 0,
+            loadedFatigue: 0,
+            roadRepair: 0,
             spawnEnergy: 0,
             workers: {},
             sourceHarvest: {},
@@ -115,6 +166,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
     for (const n of names)
         Object.assign((snap.strategy.rooms[n] ||= {}), {
             ...(variant === 'retire-roads' ? { retireRoads: true } : {}),
+            ...(variant === 'remove-roads' ? { roadRemoval: 'remove' } : {}),
             scout: false,
             raidLimit: 0,
             remoteLimit: 0,
@@ -137,6 +189,10 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         workerTicks = 0,
         upgradeWorkerTicks = 0;
     let finalUpgraders = [];
+    const roadIds = new Set(
+        names.flatMap((n) => snap.rooms[n].objects.filter((o) => o.type === 'road').map((o) => o._id))
+    );
+    const lastHaul = new Map();
     let retirement;
     if (variant === 'retire-roads') assert.ok(ticks >= 3300);
     for (let i = 1; i <= ticks; i++) {
@@ -185,6 +241,17 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
                         .map((e) => e.objectId);
             }
             const units = objects.filter((o) => o.type === 'creep' && !o.spawning && o.user === bot.id);
+            for (const u of units) {
+                if (!u.name.startsWith('hauler-')) continue;
+                m.carrierTicks++;
+                const old = lastHaul.get(u._id);
+                if (old && old.tick === i - 1 && old.energy > 0) {
+                    m.loadedTicks++;
+                    if (old.fatigue > 0) m.loadedFatigue++;
+                    if (old.x === u.x && old.y === u.y && old.energy === u.store.energy) m.loadedStalls++;
+                }
+                lastHaul.set(u._id, { tick: i, x: u.x, y: u.y, energy: u.store.energy, fatigue: u.fatigue });
+            }
             const storage = objects.find((o) => o.type === 'storage');
             if (storage) {
                 const terminal = samples.find((o) => o.room === n && o.type === 'terminal');
@@ -260,11 +327,15 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
                     if (w) w.upgrade += v;
                 }
                 if (e.event === C.EVENT_REPAIR) {
+                    if (roadIds.has(e.data.targetId)) m.roadRepair += e.data.energySpent || 0;
                     m.repairEnergy += e.data.energySpent || 0;
                     if (w) w.repair += e.data.energySpent || 0;
                 }
                 if (e.event !== C.EVENT_TRANSFER || e.data.resourceType !== 'energy') continue;
-                if (a?.type === 'creep' && a.name.startsWith('hauler-')) m.hauling += v;
+                if (a?.type === 'creep' && a.name.startsWith('hauler-')) {
+                    m.hauling += v;
+                    if (b?.type === 'storage') m.hauledToStorage += v;
+                }
                 if (a?.type === 'creep' && a.name.startsWith('miner-') && b?.type === 'link')
                     m.minedToLink += v;
                 if (handover.name && a?.name === handover.name && b?.type === 'link') handover.fed ||= i;
@@ -279,6 +350,12 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
                     cargo.set(a._id, cargo.get(a._id) - tagged);
                 }
             }
+            if (i === 1800)
+                m.midpoint = {
+                    hauling: m.hauling,
+                    carrierTicks: m.carrierTicks,
+                    loadedStalls: m.loadedStalls
+                };
             if (i === ticks || race)
                 m.storageEnd = objects.find((o) => o.type === 'storage')?.store.energy || 0;
         }
@@ -322,6 +399,9 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         const roads = final.filter((o) => o.type === 'road');
         metrics[n].roadAudit = {
             initial: oldRoads.size,
+            removed: [...oldRoads]
+                .filter((k) => !roads.some((o) => o.x * 50 + o.y === k))
+                .map((k) => [Math.floor(k / 50), k % 50]),
             end: roads.length,
             added: roads.filter((o) => !oldRoads.has(o.x * 50 + o.y)).map((o) => [o.x, o.y]),
             sites: final
@@ -329,6 +409,21 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
                 .map((o) => [o.x, o.y, o.progress]),
             network: state.rooms[n].planning?.network
         };
+        if (variant === 'remove-roads') {
+            const initial = distances(snap.rooms[n].objects);
+            const end = distances(final);
+            const audit = metrics[n].roadAudit;
+            audit.checkedPairs = Object.keys(initial).length;
+            for (const [pair, steps] of Object.entries(initial))
+                assert.ok(end[pair] <= steps, n + ' lost or lengthened ' + pair);
+            assert.equal(
+                audit.removed.length,
+                state.rooms[n].roadRemoval.removed,
+                'removed road was rebuilt or unaccounted for'
+            );
+            for (const [x, y] of audit.removed)
+                assert.ok(!audit.sites.some(([a, b]) => a === x && b === y), 'removed road requeued');
+        }
         if (n === target && (variant === 'parallel-gap' || variant === 'bridge-gap')) {
             // Verify connectivity from settled objects, independently of the planner's own report.
             const near = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) <= 1;

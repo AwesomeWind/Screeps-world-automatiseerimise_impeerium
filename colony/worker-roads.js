@@ -124,6 +124,18 @@ export class WorkerRoads {
             hub = ctx.spawns[0].pos;
         for (const k of Object.keys(s.heat)) if (Game.time - s.heat[k].last > 600) delete s.heat[k];
         s.segment = s.segment.filter((k) => !paved.has(k) && canPlace(point(k)));
+        // While a new RCL2 room is paying for its first crossing, only the freight
+        // queue can authorize another swamp. Do not strand a site already in progress.
+        const freightOnly = ctx.room.controller.level === 2 && s.fundedFreightSite != null;
+        const wet = (p) => ctx.room.getTerrain().get(p.x, p.y) & TERRAIN_MASK_SWAMP;
+        if (freightOnly) {
+            s.segment = s.segment.filter(
+                (k) =>
+                    k === s.freightTile ||
+                    !wet(point(k)) ||
+                    ctx.sites.some((site) => site.structureType === STRUCTURE_ROAD && key(site.pos) === k)
+            );
+        }
         const predicted = ctx.memory.network?.starter;
         if (
             !s.started &&
@@ -153,6 +165,8 @@ export class WorkerRoads {
             for (const [k, traffic] of Object.entries(ctx.memory.traffic || {})) {
                 if (
                     !(traffic.haulerSavings >= 12 && traffic.usefulVisits >= 8) ||
+                    // Require a second swamp to pay for itself within ten 300-tick windows.
+                    (freightOnly && !(traffic.haulValue >= 150)) ||
                     Game.time - traffic.usefulSince >= 300
                 )
                     continue;
@@ -227,7 +241,8 @@ export class WorkerRoads {
                               : ctrl > 0 && build > 0
                                 ? 1
                                 : 0;
-                    const factor = ctx.room.getTerrain().get(pos.x, pos.y) & TERRAIN_MASK_SWAMP ? 5 : 1;
+                    if (freightOnly && wet(pos)) continue;
+                    const factor = wet(pos) ? 5 : 1;
                     if ((s.allowance || 0) < 300 && (!starter || !shared || factor !== 1)) continue;
                     // Complete a missing controller approach before ordinary RCL3 fortification can start.
                     const controllerGap =
@@ -256,7 +271,7 @@ export class WorkerRoads {
                 for (const k of seed.path.slice(seed.i, seed.i + 3)) {
                     if (paved.has(k) || !canPlace(point(k))) break;
                     const pos = point(k);
-                    if (seedCredit && ctx.room.getTerrain().get(pos.x, pos.y) & TERRAIN_MASK_SWAMP) break;
+                    if ((seedCredit || freightOnly) && wet(pos)) break;
                     s.segment.push(k);
                 }
                 if (s.segment.length) {
