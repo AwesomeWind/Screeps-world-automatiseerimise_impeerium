@@ -1,3 +1,4 @@
+import { RoomTasks } from './room-tasks.js';
 import { Freight, act, amount, free, nearest, approachable } from './logistics.js';
 import { Population, canServe } from './population.js';
 import { EnergyFlow } from './energy-flow.js';
@@ -68,6 +69,15 @@ export class RoomEconomy {
         this.progress = new RoomProgression(this);
         this.early = earlyUpgrade(this);
         this.caretaker = controllerCaretaker(this);
+        if (policy.localTasks === 'active') new RoomTasks(this);
+        else if (
+            this.memory.localTasks?.claims &&
+            (Object.keys(this.memory.localTasks.claims).length ||
+                Object.keys(this.memory.localTasks.work).length)
+        ) {
+            this.memory.localTasks.claims = {};
+            this.memory.localTasks.work = {};
+        }
         if (!this.spawns.length) {
             const site = this.sites.find((s) => s.structureType === STRUCTURE_SPAWN);
             const present = room
@@ -255,7 +265,18 @@ export class RoomEconomy {
                 'hauler',
                 Math.max(throughput, carriers + extras),
                 67,
-                extras ? 'field_backlog' : 'ground_round_trip'
+                extras ? 'field_backlog' : 'ground_round_trip',
+                this.tasks?.enabled &&
+                    extras &&
+                    this.room.energyCapacityAvailable >= 1000 &&
+                    this.flow.fields.some(
+                        (f) =>
+                            f.stats.pressure &&
+                            f.source.pos.getRangeTo(this.room.storage) >= 8 &&
+                            !this.links?.proven(f.source)
+                    )
+                    ? { bodyProfile: 'bulk_hauler' }
+                    : undefined
             );
         const mineral = this.minerals[0];
         if (
@@ -497,6 +518,7 @@ export class RoomEconomy {
         if (stationed && !ctrl.upgradeBlocked) return act(creep, 'upgradeController', ctrl);
         if (this.controllerAccess && ctrl.level === 1 && this.spawns.length)
             return act(creep, 'upgradeController', ctrl);
+        if (this.tasks?.work(creep)) return;
         const site = this.construction.siteFor(creep);
         if (site) return act(creep, 'build', site);
         if (this.upkeep && mem.role === 'worker' && !mem.operation && mem.home === this.room.name) {
@@ -592,7 +614,22 @@ export class RoomEconomy {
     hauler(creep) {
         const res = Object.keys(creep.store).find((k) => amount(creep, k) > 0);
         if (!res) delete creep.memory.colony.fieldTrip;
-        if (this.links?.unload(creep)) return;
+        if (this.links?.unload(creep)) {
+            this.tasks?.release(creep.name);
+            return;
+        }
+        if (
+            this.tasks?.state.claims[creep.name] &&
+            res === RESOURCE_ENERGY &&
+            this.early &&
+            creep.pos.getRangeTo(this.room.controller) <= 4 &&
+            (this.progress.goal !== 'produce' || !this.freight.requests.length) &&
+            this.early.supply(creep)
+        ) {
+            this.tasks.release(creep.name);
+            return;
+        }
+        if (this.tasks?.resumeHaul(creep)) return;
         const urgent = this.fillTarget(creep);
         if (res === RESOURCE_ENERGY && urgent && this.flow.deliver(creep, urgent)) return;
         if (!res && urgent) {
@@ -615,6 +652,7 @@ export class RoomEconomy {
             if (!this.stock.length) return this.flow.stageCargo(creep);
         }
         if (this.freight.industrialJob(creep)) return;
+        if (!res && this.tasks?.startHaul(creep)) return;
         if (res) {
             const dest =
                 this.stock.find((s) => approachable(creep, s) && this.freight.space(s, res) > 0) ||

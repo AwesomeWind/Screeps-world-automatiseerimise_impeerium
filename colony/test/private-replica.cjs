@@ -118,6 +118,10 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
                 care,
             'Unknown replica variant'
         );
+    const taskAlert =
+        process.env.REPLICA_TASK_ALERT === '1'
+            ? require('./private-task-alert.cjs')(db, snap, names[1])
+            : null;
     const target = names[1],
         race = variant === 'rcl3';
     if (race) assert.equal(snap.rooms[target].objects.find((o) => o.type === 'controller').level, 2);
@@ -155,6 +159,8 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
             repairEnergy: 0,
             roadBuild: 0,
             hauling: 0,
+            haulMoves: 0,
+            emptyMoves: 0,
             hauledToStorage: 0,
             carrierTicks: 0,
             loadedTicks: 0,
@@ -178,6 +184,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         Object.assign((snap.strategy.rooms[n] ||= {}), {
             ...(variant === 'retire-roads' ? { retireRoads: true } : {}),
             ...(variant === 'remove-roads' ? { roadRemoval: 'remove' } : {}),
+            ...(process.env.REPLICA_LOCAL_TASKS ? { localTasks: process.env.REPLICA_LOCAL_TASKS } : {}),
             scout: false,
             raidLimit: 0,
             remoteLimit: 0,
@@ -223,6 +230,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
     if (variant === 'retire-roads') assert.ok(ticks >= 3300);
     for (let i = 1; i <= ticks; i++) {
         if (care) await care.before(i);
+        if (taskAlert) await taskAlert.before(i, bot);
         if (variant === 'retire-roads' && i === 3151) {
             const state = JSON.parse(await bot.memory).colony.rooms[target];
             const eligible = state.roadAudit.retiring;
@@ -279,6 +287,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
                 if (i % 5 === 0) procurement.sample(i, objects, JSON.parse(await bot.memory).colony);
             }
             if (lifecycle && n === home) lifecycle.events(i, JSON.parse(raw || '[]'), C, byId);
+            if (taskAlert && n === target) taskAlert.events(i, ctrl, JSON.parse(raw || '[]'), C, byId);
             if (care && n === home) await care.sample(i, ctrl, JSON.parse(raw || '[]'), bot);
             if (race && n === target) {
                 assert.ok(ctrl.level >= 2, 'controller downgraded');
@@ -293,6 +302,10 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
                 if (!u.name.startsWith('hauler-')) continue;
                 m.carrierTicks++;
                 const old = lastHaul.get(u._id);
+                if (old?.tick === i - 1 && (old.x !== u.x || old.y !== u.y)) {
+                    m.haulMoves++;
+                    if (!old.energy && !u.store.energy) m.emptyMoves++;
+                }
                 if (old && old.tick === i - 1 && old.energy > 0) {
                     m.loadedTicks++;
                     if (old.fatigue > 0) m.loadedFatigue++;
@@ -494,6 +507,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
             }
         }
         metrics[n].links = state.rooms[n].summary.links;
+        metrics[n].tasks = state.rooms[n].summary.tasks;
     }
     if (retirement) {
         const roads = new Set(
@@ -535,6 +549,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         metrics,
         cpu: state.cpuHistory.summary
     };
+    if (taskAlert) result.taskAlert = taskAlert.finish();
     if (lifecycle) result.lifecycle = await lifecycle.finish(state);
     if (procurement) result.procurement = await procurement.finish(bot, state);
     if (process.env.REPLICA_RESULT)

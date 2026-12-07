@@ -213,6 +213,14 @@ Colony.set('purchaseMode', 'buy', 'W49N41')
 
 采购优先级在既有房间卖出之前。Terminal 冷却时等待，缺运费能量时通过现有运输队列补给。采购回执通过 `Game.market.incomingTransactions` 核对，按实际成交数量记账。收不到匹配回执时保留预算占用并暂停该房继续下单。
 
+## 本地任务队列
+
+`localTasks` 默认 `observe`，沿用原派工。私服可将房间设置为 `active`。稳定的 RCL4+ 房间有可用 Storage 时，矿运可按趟领取，普通工人可保留建造、维修和升级目标。孵化救援、紧急维修、专属升级供能、控制器保级、Link 搬运和工业请求沿用原有优先规则。
+
+任务按角色匹配，按普通、限时和紧急等级选择。运输认领时预留出货和到货容量。实际转账结算后才改变任务阶段。目标失效、工人离线或告警抢占后释放预留，已有货物继续由现有逻辑处置。稳定且积压的长途矿运可在替补时选用大容量 hauler。共享路线按同房目标和路网版本保存于运行时，换目标、拥堵和跨房时回退到现有寻路。
+
+`Colony.status(room).tasks` 报告当前认领数、实际送达量、插队和路径复用计数。私服对照使用 `REPLICA_LOCAL_TASKS=active`，模拟紧急补能和抢修时可附加 `REPLICA_TASK_ALERT=1`。完整对照见[任务队列验收记录](../docs/superpowers/evidence/2026-12-07-colony-task-queues.md)。
+
 ## 验收复跑
 
 仓库根目录运行 `npm test` 执行新旧回归。运行 `npm run build:colony` 后可用隔离私服对同一产物结算游戏 tick。Linux/WSL 下把引擎依赖安装到独立目录：

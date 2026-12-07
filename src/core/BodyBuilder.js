@@ -320,6 +320,13 @@ function resolveSpec(role, room, context, capacity) {
         };
     }
 
+    if (profile === 'bulk_hauler') {
+        return {
+            base: [CARRY, MOVE],
+            steps: [{ parts: [CARRY, MOVE], maxApplications: 9 }]
+        };
+    }
+
     if (profile === 'hauler') {
         const pairs = haulerPairsFor(phase, capacity);
         return {

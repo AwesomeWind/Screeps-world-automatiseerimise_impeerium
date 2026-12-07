@@ -252,8 +252,8 @@ export class EnergyFlow {
         }
         return true;
     }
-    deliver(creep, target) {
-        if (!target || !this.ctx.freight.deliver(creep, target, RESOURCE_ENERGY)) return false;
+    deliver(creep, target, limit = Infinity) {
+        if (!target || !this.ctx.freight.deliver(creep, target, RESOURCE_ENERGY, limit)) return false;
         const m = creep.memory.colony;
         if (m.fieldTrip && m.task.result === OK) {
             const trip = m.fieldTrip;

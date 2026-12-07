@@ -112,6 +112,7 @@ export class Freight {
         this.room = room;
         this.out = new Map();
         this.into = new Map();
+
         this.requests = [];
         this.enRoute = new Map();
         for (const creep of members) {
@@ -122,12 +123,20 @@ export class Freight {
     }
     supply(object, res) {
         const quantity = object.resourceType ? object.amount : amount(object, res);
-        return Math.max(0, quantity - (this.out.get(object.id + res) || 0));
+        const key = object.id + res;
+        return Math.max(0, quantity - (this.out.get(key) || 0) - (this.heldOut?.get(key) || 0));
     }
     space(object, res) {
         const general = object.store.getCapacity ? object.store.getCapacity() != null : true;
         const key = object.id + (general ? '*' : res);
-        return Math.max(0, free(object, res) - (this.into.get(key) || 0));
+        return Math.max(0, free(object, res) - (this.into.get(key) || 0) - (this.heldInto?.get(key) || 0));
+    }
+    holdShipment(from, to, res, quantity, collect) {
+        if (collect && from) this.reserve((this.heldOut ||= new Map()), from.id + res, quantity);
+        if (to) {
+            const general = !to.store.getCapacity || to.store.getCapacity() != null;
+            this.reserve((this.heldInto ||= new Map()), to.id + (general ? '*' : res), quantity);
+        }
     }
     reserve(map, key, n) {
         map.set(key, (map.get(key) || 0) + n);
