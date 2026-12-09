@@ -2,26 +2,24 @@
 
 独立的 Screeps World Bot。用 Node.js 22 和仓库已有的 Rollup 构建。仓库根目录运行 `npm run build:colony`，得到 `build/colony/main.js`。把这个文件作为游戏代码分支的 `main` 模块即可运行。仓库原有的 `push` 命令对应旧 Bot。
 
-## 发展为主，逐步扩张
+## 帝国经营策略
 
-在游戏控制台执行：
+帝国以长期收益和房间持续发展为目标。房间根据 RCL、供能、威胁和设施状态决定升级、生产与维护任务。帝国级参数约束共享预算，房间级参数覆盖个别房间。旧存档首次运行时会把最后使用的预设参数合入帝国预算，保留已有帝国和房间覆盖。
+
+以下配置允许每个有余力的母房经营一处相邻外矿，并为指定的跨分片目标预留一份支援。允许新殖民时可设置 `colonyLimit`，帝国占领仍受共享支援预算和 GCL 限制。
 
 ```js
-Colony.use('develop')
 Colony.set('remoteLimit', 1)
 Colony.set('colonyLimit', 0)
 Colony.set('portalMode', 'named')
 Colony.set('expansionSlots', 1)
-Colony.save('slowGrowth')
 ```
 
-这会允许每个有余力的母房经营一处相邻外矿。允许殖民时使用 `Colony.set('colonyLimit', 1)`。帝国同时占用的殖民名额还受 GCL 限制。切换到已保存的策略用 `Colony.use('slowGrowth')`。切换预设会清除帝国级临时调整，并保留各房间的例外。保存预设会保存当前帝国参数。
-
-例如，希望先探路时可在母房设置 `Colony.set('portalMode', 'survey', homeRoom)`。准备资助指定目的房后，改为 `named` 并登记目标。调低 `expansionSlots` 会阻止新的占领，已经归属自己的新房仍可获得最低支援。将防御参数另存为自定义预设，同样会执行这些限制。
+希望先探路时可在母房设置 `Colony.set('portalMode', 'survey', homeRoom)`。准备资助指定目的房后，改为 `named` 并登记目标。调低 `expansionSlots` 会阻止新的占领，已经归属自己的新房仍可获得最低支援。
 
 ```js
 Colony.set('remoteLimit', 0, 'W1N1')
-Colony.policy('W1N1')             // 当前预设、最终参数和每个参数的来源
+Colony.policy('W1N1')             // 帝国策略、房间有效参数和各参数的来源
 Colony.clear('remoteLimit', 'W1N1')
 Colony.status('W1N1')             // 上一个已执行 tick 的经济、行动和孵化原因
 Colony.boost('worker-name', 'LH') // 给有相应身体部件的 creep 登记 boost
@@ -76,10 +74,10 @@ Colony.boost('worker-name', 'LH') // 给有相应身体部件的 creep 登记 bo
 
 - 城市规划器从可用 Storage 或首座 Spawn 出发，按地形、建筑预留位、已有道路和各目标的交接范围规划缺口，优先共用路线。已验证 Link 运输的能源矿点可跳过长途铺路。建造模块统一选择开工项目及 worker 目标。和平发展阶段优先首座 Spawn、矿旁容器、获批的运输路格、Extension、工人共用路段，再安排首座 Tower 和后续设施。控制器保级、紧急补能和抢修仍可打断施工。
 - `Colony.status(room).planning.network` 显示缺口格数 `planned`、共用格数 `shared`、首选沼泽格 `starter` 和各目标的 `services` 状态。坐标按 `x * 50 + y` 编码。`bypass` 包含已连通或紧邻保留路线、未被蓝图或必要路径占用的候选格。只有进入自然衰减名单的路格才增加载能 creep 的寻路成本。受阻时允许恢复原来的寻路成本，`jams` 只统计这类受阻信号。
-- 道路管理使用现有的房间策略接口，例如 `Colony.set('roadRemoval', 'observe', 'W49N42')`。通过 `Colony.status(room).planning.network.removal` 查看最近一轮评估、候选坐标、已核实的移除数和上次执行结果。CPU 跳过规划时该 tick 的摘要可能缺少 planning。
-  - `disabled` 关闭退役，`observe` 默认只评估。两种模式均照常维修。
+- 房间默认使用 `roadRemoval: 'auto'`。Bot 在稳定且有持续盈余时自行评估并移除合格旁路。通过 `Colony.status(room).planning.network.removal` 查看最近一轮评估、等待原因、候选坐标和已核实的移除数。CPU 跳过规划时该 tick 的摘要可能缺少 planning。
+  - `disabled` 关闭退役，`observe` 只评估。两种模式均照常维修。
   - `decay` 在和平期暂停维修连续 3000 tick 无己方 creep 使用的旁路，重新使用、遇敌、观测中断或保留路径缺失时恢复维修资格。未显式设置新模式时，历史配置 `retireRoads: true` 映射为该模式。
-  - `remove` 是独立的主动移除权限，只对己方 RCL 4 以上房间的道路调用 destroy。每房至少间隔一代 creep（1500 tick），一次最多一格。只选平地，要求连续 1000 tick 无己方 creep 使用、保留路径完整、无蓝图占用，且远离出口、避开墙上道路。沼泽路只可通过独立的 decay 模式自然衰减。遇敌、出现 Power Creep、控制器倒计时不足 3000、房间未稳定、有工地或规划内道路缺口时暂停。
+  - `auto` 与 `remove` 的主动移除均适用于己方 RCL 4 及以上的房间。每房至少间隔一代 creep（1500 tick），一次最多一格。只选平地，要求连续 1000 tick 无己方 creep 使用、保留路径完整、无蓝图占用，且远离出口、避开墙上道路。沼泽路可通过独立的 `decay` 模式自然衰减。遇敌、出现 Power Creep、控制器倒计时不足 3000、房间未稳定、有工地或规划内道路缺口时暂停。
   - 收到 OK 后等下次规划核实道路消失。结果为 unconfirmed 时暂停该房后续主动操作，避免重放。上次拆除前一窗有入库时，须等拆除后一个完整的 300 tick 入库窗口达到原值的 80% 才继续。此指标是 Storage 和 Terminal 的流入量，不能代替对矿点实际交付的观察。主动移除不会自动撤销，切回 observe 只停止未来操作。
 - RCL 1–3 的和平房间在 Spawn 至控制器工作范围（3 格）的道路连通后才开放常规防御工程。蓝图中保护核心建筑的 Rampart 必须等该建筑实际存在。此前已建在未来建筑位置上的 Rampart 暂缓常规加固，保留临近衰减的抢修。用 `Colony.status(room).planning.construction` 查看防御状态、道路连通、已有空地保护罩数量和本轮开工；`constructionWorkers` 记录当 tick 已分配的工地目标。
 
@@ -103,7 +101,7 @@ Colony.boost('worker-name', 'LH') // 给有相应身体部件的 creep 登记 bo
 
 ## 建筑生命周期
 
-`Colony.lifecycle(room)` 返回该房间的持久状态，包括评估清单 `review`、封闭 Lab 的修复建议 `proposal`、当前操作 `job`、上次结果 `last`、退役对象 `retired` 和不再自动重建的原位置 `excluded`。每房同一时刻只处理一项操作。各策略默认 `observe`，也可设为 `disabled`。道路继续遵循 `roadRemoval`，与其他建筑共用房间安全检查。
+`Colony.lifecycle(room)` 返回该房间的持久状态，包括评估清单 `review`、封闭 Lab 的修复建议 `proposal`、当前操作 `job`、上次结果 `last`、退役对象 `retired` 和不再自动重建的原位置 `excluded`。道路与 Link 默认由房间自主评估，其他建筑沿用各自的观察和授权规则。每房同一时刻只处理一项操作。
 
 | 策略 | 可授权动作 | 额外保护 |
 | --- | --- | --- |
@@ -111,11 +109,11 @@ Colony.boost('worker-name', 'LH') // 给有相应身体部件的 creep 登记 bo
 | `rampartLifecycle`、`containerLifecycle` | `retire`、`remove`、`migrate` | 保护现有建筑的罩、缺少替代运输的矿旁容器受保护 |
 | `extensionLifecycle` | `remove`、`migrate` | 保留最后一座。授权 migrate 后会自动寻找迁走挡路 Extension 可恢复服务的 Lab |
 | `towerLifecycle`、`linkLifecycle`、`labLifecycle`、`factoryLifecycle` | `remove`、`migrate` | 保护最后一座塔、Link 接收端和已验证的矿点链路、进行中的合成批次与待处理 boost |
-
-`linkLifecycle = 'trim'` 专用于自动清理冗余的矿点发送 Link。目标位于当前蓝图之外，同矿的保留发送端须通过完整 300 tick 交付验证，候选在上一窗和当前窗均无发送。Bot 排空候选后逐座移除。确认一次移除后，下一座等到一次完整的移除后交付窗再处理。`remove` 和 `migrate` 继续接受按建筑 ID 的人工任务。
 | `spawnLifecycle`、`storageLifecycle`、`terminalLifecycle` | `migrate` | 禁止单独拆除，要求备用 Spawn 或另一座可用仓储设施 |
 
-除上述自动疏通 Lab 和道路策略外，评估建议都需显式指定对象。先设置房间级对应权限，再调用 `Colony.lifecycle(room, { action, id, confirm: id, to })`。目标必须来自该房间，迁移需提供同房间新坐标 `to: {x, y}`。查看预案只需执行以下命令。
+默认的 `linkLifecycle: 'auto'` 在房间稳定、有持续盈余时清理冗余的矿点发送 Link。目标位于当前蓝图之外，同矿的保留发送端须通过完整 300 tick 交付验证，候选在上一窗和当前窗均无发送。Bot 排空候选后逐座移除，继续前会等待完整的移除后交付窗。通过 `Colony.status(room).planning.lifecycle.linkCleanup` 查看最新决定和暂缓原因。旧存档显式设定的 `trim` 模式仍按原条件执行。
+
+手动操作先设置房间级对应权限，再调用 `Colony.lifecycle(room, { action, id, confirm: id, to })`。目标必须来自该房间，迁移需提供同房间新坐标 `to: {x, y}`。以下是只读诊断命令。
 
 ```js
 Colony.lifecycle('W49N41')

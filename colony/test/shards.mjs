@@ -27,7 +27,8 @@ function tick(w) {
 const x = scenario('restricted', 'W1N1', 'W1N2');
 x.game.shard.access = false;
 tick(x);
-Colony.use('expand');
+Colony.set('remoteLimit', 2);
+Colony.set('colonyLimit', 1);
 x.game.time += 30;
 let status = tick(x);
 assert.ok(
@@ -173,7 +174,7 @@ round();
 // First installation may have older rooms on shards without allocated CPU.
 a.mem.colony.initialShardRooms = { east: [a.r.name], west: [b.r.name], idle: [] };
 for (const z of [a, b]) {
-    z.mem.colony.strategy.active = 'expand';
+    z.mem.colony.strategy.overrides.colonyLimit = 1;
     z.game.time += 30;
 }
 let winner;
@@ -192,7 +193,7 @@ for (let i = 0; i < 6; i++) {
     next = acting.includes(true) ? (acting[0] ? a : b) : null;
 }
 assert.ok(next && next !== firstWinner, 'cancelling a claim releases the unused slot');
-delete firstWinner.mem.colony.strategy.overrides.colonyLimit;
+firstWinner.mem.colony.strategy.overrides.colonyLimit = 1;
 winner = next;
 winner.dest.controller.my = true;
 winner.dest.controller.owner = { username: 'me' };
@@ -234,7 +235,7 @@ const z = scenario('third', 'W5N1', 'W5N2');
 current = z.name;
 z.game.cpu.shardLimits = { third: 20, idle: 0 };
 tick(z);
-z.mem.colony.strategy.active = 'expand';
+z.mem.colony.strategy.overrides.colonyLimit = 1;
 z.game.time += 30;
 assert.ok(!tick(z).operations.some((o) => o.kind === 'colony' && o.status === 'active'));
 assert.match(Colony.runtime().claims.reason, /census/);

@@ -13,13 +13,13 @@ export const lifecycleActions = {
     terminal: ['migrate']
 };
 export const lifecycleDefaults = Object.fromEntries(
-    Object.keys(lifecycleActions).map((type) => [type + 'Lifecycle', 'observe'])
+    Object.keys(lifecycleActions).map((type) => [type + 'Lifecycle', type === 'link' ? 'auto' : 'observe'])
 );
 
 export function checkLifecycleMode(key, value) {
     if (!Object.prototype.hasOwnProperty.call(lifecycleDefaults, key)) return;
     const type = key.slice(0, -'Lifecycle'.length);
-    if (type === 'link' && value === 'trim') return;
+    if (type === 'link' && (value === 'auto' || value === 'trim')) return;
     if (!['disabled', 'observe', ...lifecycleActions[type]].includes(value))
         throw Error('Invalid lifecycle operation for ' + type);
 }
@@ -31,9 +31,10 @@ export const count = (ctx, type) =>
     ctx.structures.filter((o) => o.structureType === type && (o.my || type === 'container')).length;
 
 export const isLinkTrim = (job) => job?.type === 'link' && job.action === 'remove' && job.reason === 'redundant_source_link';
+export const linkTrimEnabled = (policy) => policy.linkLifecycle === 'auto' || policy.linkLifecycle === 'trim';
 
 export function authorized(policy, job) {
-    if (isLinkTrim(job)) return policy.linkLifecycle === 'trim';
+    if (isLinkTrim(job)) return linkTrimEnabled(policy);
     return (
         policy[(job.action === 'cancel' ? 'site' : job.type) + 'Lifecycle'] === job.action &&
         (job.approved === job.id ||
@@ -51,6 +52,12 @@ export function safeRoom(ctx) {
         ctx.spawns.length &&
         !(typeof FIND_HOSTILE_POWER_CREEPS !== 'undefined' && ctx.room.find(FIND_HOSTILE_POWER_CREEPS).length)
     );
+}
+
+export function cleanupHold(ctx, automatic) {
+    if (automatic && ctx.memory.lifecycle?.pauseAutomatic) return 'paused';
+    if (!safeRoom(ctx)) return 'safety';
+    if (automatic && !ctx.canInvest) return ctx.summary.reason || 'confirming_surplus';
 }
 
 export function protectedSource(ctx, obj, job) {

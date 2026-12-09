@@ -1,4 +1,4 @@
-import { safeRoom } from './lifecycle-policy.js';
+import { cleanupHold } from './lifecycle-policy.js';
 
 const tile = (pos) => pos.x * 50 + pos.y;
 const minimumIdleTicks = 1000;
@@ -26,17 +26,22 @@ export function manageRoadRemoval(ctx, report) {
     const net = memory.network;
     const audit = memory.roadAudit;
     const mode = roadMode(policy);
+    const evaluate = mode === 'observe' || mode === 'remove' || mode === 'auto';
     const state = (memory.roadRemoval ||= { removed: 0 });
     const status = (report.network.removal = { mode, removed: state.removed, last: state.last });
-    if (mode !== 'observe' && mode !== 'remove' && state.last?.outcome !== 'pending') return;
+    if (!evaluate && state.last?.outcome !== 'pending') return;
     const roads = new Map(
         ctx.structures.filter((o) => o.structureType === STRUCTURE_ROAD).map((o) => [tile(o.pos), o])
     );
     settle(state, roads);
     status.removed = state.removed;
-    if (mode !== 'observe' && mode !== 'remove') return;
+    if (!evaluate) return;
+    const hold = cleanupHold(ctx, mode === 'auto');
+    if (hold) {
+        status.hold = hold;
+        return;
+    }
     if (
-        !safeRoom(ctx) ||
         ctx.construction.young ||
         audit.lastTick !== Game.time ||
         state.last?.outcome === 'unconfirmed' ||
@@ -44,7 +49,10 @@ export function manageRoadRemoval(ctx, report) {
     )
         return;
     if (state.last && Game.time - state.last.tick < CREEP_LIFE_TIME) return;
-    if (ctx.sites.length || report.placed || net.tiles.length) return;
+    if (ctx.sites.length || report.placed || net.tiles.length) {
+        status.hold = 'unfinished_construction';
+        return;
+    }
     const income = memory.energyFlow?.lastWindow;
     if (
         state.last?.outcome === 'removed' &&
@@ -79,7 +87,7 @@ export function manageRoadRemoval(ctx, report) {
     candidates.sort((a, b) => audit.lastUse[a] - audit.lastUse[b] || a - b);
     status.eligible = candidates.length;
     const candidate = (status.candidate = candidates[0]);
-    if (candidate == null || mode !== 'remove') return;
+    if (candidate == null || mode === 'observe') return;
     const road = roads.get(candidate);
     const code = road.destroy();
     status.last = state.last = {

@@ -30,12 +30,12 @@ const defaults = {
     rampartMaintenance: 'all',
     criticalRampartHits: 50000,
     retireRoads: false,
-    roadRemoval: 'observe',
+    roadRemoval: 'auto',
     protectLastSpawn: true,
     industry: true,
     trade: true,
     localTasks: 'observe',
-    specialists: false,
+    specialists: 'auto',
     purchaseMode: 'observe',
     purchaseBudget: 0,
     purchaseDealLimit: 0,
@@ -50,23 +50,22 @@ const defaults = {
 };
 const defensiveEconomy = { defenders: 3, buildSites: 1, industry: false, trade: false, fortifyEarly: true };
 const defensiveExpansion = { expansionSlots: 0, portalMode: 'off' };
-const presets = {
-    develop: { specialists: 'auto' },
-    expand: { remoteLimit: 2, colonyLimit: 1, workers: 4, specialists: 'auto' },
-    invade: { raidLimit: 1, defenders: 2, reserveEnergy: 20000 },
-    defense: { ...defensiveEconomy, ...defensiveExpansion }
+const empireStrategy = 'empire';
+const strategyVersion = 1;
+// Preserve the last selected configuration as constraints on the single strategy.
+const legacyPresets = {
+    expand: { remoteLimit: 2, colonyLimit: 1, workers: 4 },
+    invade: { raidLimit: 1, defenders: 2, reserveEnergy: 20000, specialists: false },
+    defense: { ...defensiveEconomy, ...defensiveExpansion, specialists: false }
 };
 const has = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
 const roomName = (name) => typeof name === 'string' && /^[WE]\d+[NS]\d+$/.test(name);
-const validName = (name) =>
-    typeof name === 'string' && /^[a-zA-Z][\w-]{0,39}$/.test(name) && !(name in Object.prototype);
 
 function check(key, value) {
-    if (
-        !has(defaults, key) ||
-        (typeof value !== typeof defaults[key] && !(key === 'specialists' && value === 'auto'))
-    )
-        throw Error('Invalid policy key or type: ' + key);
+    const validType = key === 'specialists'
+        ? typeof value === 'boolean' || value === 'auto'
+        : typeof value === typeof defaults[key];
+    if (!has(defaults, key) || !validType) throw Error('Invalid policy key or type: ' + key);
     if (
         typeof value === 'number' &&
         (!Number.isFinite(value) || value < 0 || (key !== 'energyPrice' && !Number.isSafeInteger(value)))
@@ -88,7 +87,7 @@ function check(key, value) {
         throw Error('Invalid perimeter defense mode');
     if (key === 'rampartMaintenance' && !['all', 'targeted'].includes(value))
         throw Error('Invalid rampart maintenance mode');
-    if (key === 'roadRemoval' && !['disabled', 'observe', 'decay', 'remove'].includes(value))
+    if (key === 'roadRemoval' && !['auto', 'disabled', 'observe', 'decay', 'remove'].includes(value))
         throw Error('Invalid road removal mode');
     if (key === 'portalMode' && !['off', 'survey', 'named'].includes(value))
         throw Error('Invalid portal mode');
@@ -121,19 +120,23 @@ function specialistStage(name, setting) {
 export class Strategy {
     constructor(state) {
         this.state = state;
+        const { active, custom, overrides, rooms } = this.state;
+        if (state.version === undefined) {
+            const saved = custom && has(custom, active) ? custom[active] : undefined;
+            const legacy = saved || (has(legacyPresets, active) ? legacyPresets[active] : undefined);
+            const legacyDefense = saved && !has(saved, 'portalMode') &&
+                Object.entries(defensiveEconomy).every(([key, value]) => saved[key] === value);
+            state.overrides = { ...(legacyDefense ? defensiveExpansion : {}), ...legacy, ...overrides };
+            state.version = strategyVersion;
+        }
+        state.active = empireStrategy;
+        state.overrides ||= {};
+        if (!rooms) state.rooms = {};
     }
     policy(room) {
-        const { active, custom, overrides, rooms } = this.state;
-        const saved = custom[active];
-        // Old saved presets contain the full effective policy but predate the portal fields.
-        const legacyDefense =
-            saved &&
-            !has(saved, 'portalMode') &&
-            Object.entries(defensiveEconomy).every(([key, value]) => saved[key] === value);
+        const { active, overrides, rooms } = this.state;
         const layers = [
             ['default', defaults],
-            ...(legacyDefense ? [[active, defensiveExpansion]] : []),
-            [active, custom[active] || presets[active]],
             ['empire', overrides],
             ['room', rooms[room]]
         ];
@@ -158,13 +161,6 @@ export class Strategy {
         values.specialists = specialistsStage.enabled;
         return { active, values, sources, specialistsStage };
     }
-    use(name) {
-        if (!validName(name) || !(has(presets, name) || has(this.state.custom, name)))
-            throw Error('Unknown preset');
-        this.state.active = name;
-        this.state.overrides = {};
-        return this.policy();
-    }
     set(key, value, room) {
         check(key, value);
         if (room !== undefined && !roomName(room)) throw Error('Invalid room');
@@ -177,16 +173,11 @@ export class Strategy {
         delete (room ? this.state.rooms[room] || {} : this.state.overrides)[key];
         return this.policy(room);
     }
-    save(name) {
-        if (!validName(name) || has(presets, name)) throw Error('Choose a custom preset name');
-        this.state.custom[name] = this.policy().values;
-        return name;
-    }
 }
 
 export function colonyMemory() {
     return (Memory.colony ||= {
-        strategy: { active: 'develop', custom: {}, overrides: {}, rooms: {} },
+        strategy: { active: empireStrategy, version: strategyVersion, custom: {}, overrides: {}, rooms: {} },
         rooms: {},
         intel: {},
         operations: {},

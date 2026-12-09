@@ -71,7 +71,7 @@ module.exports = async function campaign(server, bot, home) {
         if (tick === 1) await bot.console('Colony.set("remoteLimit",1)');
         if (!evidence.reserved && ctrl.reservation?.user === bot.id) {
             evidence.reserved = tick;
-            await bot.console('Colony.use("expand")');
+            await bot.console('Colony.set("remoteLimit",2);Colony.set("colonyLimit",1)');
         }
         if (ctrl.user === bot.id) evidence.claimed ||= tick;
         const site = data.find((o) => o.type === 'constructionSite' && o.structureType === 'spawn');
@@ -88,7 +88,7 @@ module.exports = async function campaign(server, bot, home) {
             ops.some((o) => o.target === frontier && o.kind === 'colony' && o.status === 'complete')
         ) {
             evidence.colonyComplete = tick;
-            await bot.console('Colony.use("invade")');
+            await bot.console('Colony.set("colonyLimit",0);Colony.set("raidLimit",1)');
         }
         const target = (await world.roomObjects(enemyRoom)).find(
             (o) => o.type === 'spawn' && o.user === foe.id

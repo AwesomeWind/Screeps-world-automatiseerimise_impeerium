@@ -60,6 +60,9 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
     const linkTrim = ['link-trim', 'link-auto-trim'].includes(variant)
         ? require('./private-link-trim.cjs')(server, snap, home, variant === 'link-auto-trim')
         : null;
+    const cleanup = ['autonomous-cleanup', 'autonomous-cleanup-hold'].includes(variant)
+        ? require('./private-autonomous-cleanup.cjs')(server, snap, home, variant.endsWith('-hold'), distances)
+        : null;
     const rampartBudget = ['rampart-baseline', 'rampart-targeted', 'rampart-thick'].includes(variant)
         ? require('./private-rampart-budget.cjs')(snap, home, variant, ticks)
         : null;
@@ -132,6 +135,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
                 linkReplan ||
                 rampartBudget ||
                 linkTrim ||
+                cleanup ||
                 care,
             'Unknown replica variant'
         );
@@ -202,6 +206,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         Object.assign((snap.strategy.rooms[n] ||= {}), {
             ...(variant === 'retire-roads' ? { retireRoads: true } : {}),
             ...(variant === 'remove-roads' ? { roadRemoval: 'remove' } : {}),
+            ...(linkTrim || linkReplan || lifecycle || variant === 'remove-roads' ? { linkLifecycle: 'observe' } : {}),
             ...(process.env.REPLICA_LOCAL_TASKS ? { localTasks: process.env.REPLICA_LOCAL_TASKS } : {}),
             scout: false,
             raidLimit: 0,
@@ -249,6 +254,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
     let retirement;
     if (variant === 'retire-roads') assert.ok(ticks >= 3300);
     for (let i = 1; i <= ticks; i++) {
+        if (cleanup) await cleanup.before(i);
         if (care) await care.before(i);
         if (specialists) await specialists.before(i, bot);
         if (taskAlert) await taskAlert.before(i, bot);
@@ -274,6 +280,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         if (lifecycle) await lifecycle.sample(i, bot);
         if (linkReplan) await linkReplan.sample(i, bot);
         if (linkTrim) await linkTrim.sample(i, bot);
+        if (cleanup) await cleanup.sample(i, bot);
         // Sample both rooms in two RPCs after settlement. Static structures need no per-tick reread.
         const [samples, logs, cpuRow] = await Promise.all([
             db['rooms.objects'].find({
@@ -315,6 +322,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
             if (linkReplan && n === home) linkReplan.events(i, JSON.parse(raw || '[]'), C, byId);
             if (rampartBudget && n === home) rampartBudget.events(i, JSON.parse(raw || '[]'), C, objects, byId);
             if (linkTrim && n === home) linkTrim.events(i, JSON.parse(raw || '[]'), C);
+            if (cleanup && n === home) cleanup.events(JSON.parse(raw || '[]'), C);
             if (specialists && n === home) {
                 specialists.events(i, JSON.parse(raw || '[]'), C, byId);
                 await specialists.observeSpawn(i, objects, bot);
@@ -589,6 +597,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
     if (linkReplan) result.linkReplan = await linkReplan.finish(state);
     if (rampartBudget) result.rampartBudget = rampartBudget.finish(state);
     if (linkTrim) result.linkTrim = await linkTrim.finish(state);
+    if (cleanup) result.autonomousCleanup = await cleanup.finish(state);
     if (procurement) result.procurement = await procurement.finish(bot, state);
     if (revenue) result.revenue = await revenue.finish(bot, state);
     if (process.env.REPLICA_RESULT)

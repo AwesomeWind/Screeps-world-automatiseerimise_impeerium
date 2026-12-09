@@ -8,9 +8,9 @@ import { act } from '../logistics.js';
 
 reset();
 const strategy = new Strategy({ active: 'develop', custom: {}, overrides: {}, rooms: {} });
-assert.equal(strategy.policy('W3N4').values.roadRemoval, 'observe');
+assert.equal(strategy.policy('W3N4').values.roadRemoval, 'auto');
 strategy.set('roadRemoval', 'remove', 'W3N4');
-assert.equal(strategy.policy('W5N5').values.roadRemoval, 'observe');
+assert.equal(strategy.policy('W5N5').values.roadRemoval, 'auto');
 assert.throws(() => strategy.set('roadRemoval', 'all'));
 assert.throws(() => strategy.set('buildingRemoval', 'remove'));
 const r = room('W3N4', 4);
@@ -156,7 +156,12 @@ policy.roadRemoval = 'disabled';
 Game.time++;
 assert.equal(auditRemoval(removedAt + 1, 1200).candidate, undefined);
 assert.equal(calls, 1);
-policy.roadRemoval = 'remove';
+policy.roadRemoval = strategy.policy('W5N5').values.roadRemoval;
+Game.time++;
+assert.equal(auditRemoval(removedAt + 1, 1200).hold, 'below_reserve');
+assert.equal(calls, 1);
+policy.reserveEnergy = 0;
+memory.surplusSince = Game.time - 50;
 Game.time++;
 const original = bypass.id;
 bypass.destroy = () => {

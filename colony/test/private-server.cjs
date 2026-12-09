@@ -180,7 +180,7 @@ async function run() {
             ) {
                 retired = creeps.find((c) => c.name.startsWith('hauler-')).name;
                 await bot.console('Game.creeps[' + JSON.stringify(retired) + '].suicide()');
-                await bot.console('Colony.use("expand")');
+                await bot.console('Colony.set("remoteLimit",2)');
                 evidence.lossRequested = tick;
             }
             if (retired && !creeps.some((c) => c.name === retired)) {
@@ -201,7 +201,7 @@ async function run() {
                 if (delivered) evidence.deliveryRestored ||= tick;
             }
             cargo = Object.fromEntries(creeps.map((c) => [c.name, c.store?.energy || 0]));
-            if (memory.colony.strategy.active === 'expand') evidence.switch ||= tick;
+            if (memory.colony.strategy.overrides.remoteLimit === 2) evidence.switch ||= tick;
             if (
                 evidence.replacement &&
                 evidence.deliveryRestored &&

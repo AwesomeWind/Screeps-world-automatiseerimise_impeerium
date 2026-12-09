@@ -206,8 +206,8 @@ exports.run = async function (server, bot, room, mode) {
                 if (!source && twoSlots && arrivals.some(({ unit }) => unit.name.startsWith('scout-')))
                     await bot.console('Colony.set("expansionSlots",2)');
                 if (msg.retreat)
-                    await bot.console('Colony.use("defense");Colony.save("winter");Colony.use("winter")');
-                if (msg.resume) await bot.console('Colony.use("develop")');
+                    await bot.console('Colony.set("portalMode","off");Colony.set("expansionSlots",0)');
+                if (msg.resume) await bot.console('Colony.clear("portalMode");Colony.clear("expansionSlots")');
                 await server.tick();
                 if (source && tick === 1)
                     await bot.console(

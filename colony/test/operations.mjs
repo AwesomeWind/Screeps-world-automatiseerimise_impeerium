@@ -91,7 +91,8 @@ creep(home, 'replacement', [CARRY, MOVE]);
 Game.time++;
 loop();
 Game.time += 30;
-Colony.use('expand');
+Colony.set('remoteLimit', 2);
+Colony.set('colonyLimit', 1);
 loop();
 const colony = operations().find((o) => o.kind === 'colony' && o.status === 'active');
 assert.ok(colony, 'expansion should prefer a claimable adjacent room');
@@ -134,7 +135,7 @@ hostile.objects[FIND_HOSTILE_STRUCTURES] = [
     { id: 'their-spawn', structureType: 'spawn', hits: 5000, pos: hostile.controller.pos }
 ];
 Game.map.describeExits = (name) => (name === home.name ? { 3: hostile.name } : {});
-Colony.use('invade');
+Colony.set('raidLimit', 1);
 Game.time++;
 loop();
 const raid = operations().find((o) => o.kind === 'raid');
@@ -146,11 +147,11 @@ hostile.objects[FIND_HOSTILE_CREEPS] = [{ id: 'enemy', pos: attacker.pos }];
 Game.time++;
 loop();
 assert.equal(attacker.intent.action, 'attack');
-Colony.use('defense');
+Colony.set('raidLimit', 0);
 Game.time++;
 loop();
 assert.equal(attacker.move.target.roomName, home.name);
-Colony.use('invade');
+Colony.set('raidLimit', 1);
 hostile.objects[FIND_HOSTILE_CREEPS] = [];
 hostile.objects[FIND_HOSTILE_STRUCTURES] = [];
 Game.time++;
@@ -170,7 +171,8 @@ Game.gcl.level = 5;
 Game.map.describeExits = (name) =>
     Object.fromEntries(homes.flatMap((h, i) => (h.name === name ? [[1, targets[i].name]] : [])));
 loop();
-Colony.use('expand');
+Colony.set('remoteLimit', 2);
+Colony.set('colonyLimit', 1);
 Game.time += 30;
 loop();
 assert.equal(

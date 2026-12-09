@@ -57,7 +57,7 @@ export class PortalExpedition {
     constructor(
         state,
         channel,
-        strategy = new Strategy(state.strategy || { active: 'develop', custom: {}, rooms: {}, overrides: {} })
+        strategy = new Strategy(state.strategy || { rooms: {}, overrides: {} })
     ) {
         this.state = state;
         this.strategy = strategy;

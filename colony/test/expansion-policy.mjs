@@ -6,24 +6,39 @@ import { portalRules } from '../expansion.js';
 import { loop } from '../main.js';
 
 reset();
-const state = { strategy: { active: 'defense', custom: {}, overrides: {}, rooms: {} }, operations: {} };
+const state = {
+    strategy: {
+        active: 'winter',
+        custom: { winter: { defenders: 3, buildSites: 1, industry: false, trade: false, fortifyEarly: true } },
+        overrides: { buildSites: 2, roadRemoval: 'observe' },
+        rooms: { W1N1: { defenders: 2 } }
+    },
+    operations: {}
+};
 const strategy = new Strategy(state.strategy);
-strategy.save('winter');
-strategy.use('winter');
+assert.equal(strategy.policy('W1N1').active, 'empire');
 assert.equal(
     strategy.policy('W1N1').values.portalMode,
     'off',
-    'custom defense inherits the same admission rules'
+    'retain the expansion limits of a legacy defensive configuration'
 );
-delete state.strategy.custom.winter.portalMode;
-delete state.strategy.custom.winter.expansionSlots;
-assert.equal(strategy.policy('W1N1').values.expansionSlots, 0, 'load previously saved defensive parameters');
+assert.equal(strategy.policy('W1N1').values.expansionSlots, 0);
+assert.equal(strategy.policy('W1N1').values.buildSites, 2);
+assert.equal(strategy.policy('W1N1').values.defenders, 2);
+assert.equal(strategy.policy('W1N1').values.roadRemoval, 'observe', 'keep explicit permissions');
+state.strategy.custom.winter.defenders = 9;
+assert.equal(new Strategy(state.strategy).policy('W1N2').values.defenders, 3, 'import the former profile only once');
 strategy.set('portalMode', 'survey', 'W1N1');
 assert.equal(strategy.policy('W1N1').values.portalMode, 'survey');
 strategy.clear('portalMode', 'W1N1');
-strategy.use('develop');
+assert.equal(strategy.policy('W1N1').values.portalMode, 'off');
+strategy.clear('portalMode');
+strategy.clear('expansionSlots');
 assert.equal(strategy.policy('W1N1').values.expansionSlots, 1);
+assert.equal(strategy.policy('W1N1').values.portalMode, 'named');
 assert.throws(() => strategy.set('portalMode', 'all'));
+const formerlyNamedEmpire = new Strategy({ active: 'empire', custom: { empire: { remoteLimit: 1 } }, overrides: {} });
+assert.equal(formerlyNamedEmpire.policy().values.remoteLimit, 1, 'import a legacy profile named empire');
 const outpost = room('W1N2', 1);
 let ledger = new ClaimLedger(state, new Set([outpost.name]), null);
 assert.equal(
@@ -69,7 +84,8 @@ creep(home, 'w', [WORK, CARRY, MOVE]);
 creep(home, 'h', [CARRY, MOVE]);
 Game.map.describeExits = (n) => (n === home.name ? { 1: frontier.name } : {});
 loop();
-Colony.use('expand');
+Colony.set('remoteLimit', 2);
+Colony.set('colonyLimit', 1);
 Colony.set('expansionFocus', 'remote');
 Game.time += 30;
 loop();
@@ -83,4 +99,4 @@ assert.ok(
     active('colony') && !active('remote'),
     'the same safe neighbor follows the newly selected expansion focus'
 );
-console.log('PASS custom expansion policy and shared support lifecycle');
+console.log('PASS legacy policy import, expansion budgets and shared support lifecycle');

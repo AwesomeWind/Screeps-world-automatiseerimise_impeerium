@@ -2,13 +2,14 @@ import { previewMove } from './blueprint.js';
 import { manageRoadRemoval } from './road-removal.js';
 import {
     authorized,
+    cleanupHold,
     count,
     isLinkTrim,
     lifecycleActions,
+    linkTrimEnabled,
     matches,
     position,
     protectedSource,
-    safeRoom,
     same
 } from './lifecycle-policy.js';
 
@@ -187,14 +188,16 @@ export function offline(ctx, obj) {
 
 export function drainBuilding(ctx) {
     const job = ctx.memory.lifecycle?.job;
-    if (job?.phase !== 'drain' || !safeRoom(ctx) || !authorized(ctx.policy, job)) return;
+    if (job?.phase !== 'drain' || !authorized(ctx.policy, job)) return;
+    const trim = isLinkTrim(job);
+    if (cleanupHold(ctx, trim && ctx.policy.linkLifecycle === 'auto')) return;
     const source = ctx.structures.find((o) => o.id === job.id);
-    if (!source || (isLinkTrim(job) && !retainedSender(ctx, source, job.source))) return;
+    if (!source || (trim && !retainedSender(ctx, source, job.source))) return;
     for (const res of used(source)) {
         const sink = ctx.stock.find((s) => s.id !== job.id && ctx.freight.space(s, res));
         if (!sink) continue;
         ctx.freight.order(source, sink, res, source.store[res]);
-        if (isLinkTrim(job)) ctx.linkTrimDrain = true;
+        if (trim) ctx.linkTrimDrain = true;
     }
 }
 
@@ -214,15 +217,23 @@ export class BuildingLifecycle {
     }
     planLinkTrim() {
         const { ctx, state } = this;
-        if (state.job || state.pauseAutomatic || ctx.policy.linkLifecycle !== 'trim' || !safeRoom(ctx) ||
-            (state.lastLinkTrim && !(ctx.flow.state.lastWindow?.start >= state.lastLinkTrim))) return;
+        const mode = ctx.policy.linkLifecycle;
+        if (!linkTrimEnabled(ctx.policy)) return { mode };
+        if (state.job) return { mode, hold: 'lifecycle_in_progress' };
+        if (state.pauseAutomatic) return { mode, hold: 'paused' };
+        const hold = cleanupHold(ctx, mode === 'auto');
+        if (hold) return { mode, hold };
+        if (ctx.memory.roadRemoval?.last?.outcome === 'pending') return { mode, hold: 'road_pending' };
+        if (state.lastLinkTrim && !(ctx.flow.state.lastWindow?.start >= state.lastLinkTrim))
+            return { mode, hold: 'verify_delivery' };
         for (const link of ctx.byType('link')) {
             const source = ctx.links?.senders?.get(link.id);
             const retained = source && retainedSender(ctx, link, source);
             if (!retained) continue;
             state.job = { ...jobFor(link, 'remove'), source, retained: retained.id, reason: 'redundant_source_link' };
-            return;
+            return { mode, candidate: link.id };
         }
+        return { mode, hold: 'no_verified_redundant_link' };
     }
     exclude(job) {
         const { state, ctx } = this;
@@ -263,12 +274,16 @@ export class BuildingLifecycle {
             state.mode = ctx.policy.extensionLifecycle;
             state.proposal = accessPlan(ctx);
         }
-        if (!state.job && state.proposal && authorized(ctx.policy, state.proposal) && !state.pauseAutomatic)
+        if (
+            !state.job && state.proposal && authorized(ctx.policy, state.proposal) && !state.pauseAutomatic &&
+            ctx.memory.roadRemoval?.last?.outcome !== 'pending'
+        )
             state.job = { ...state.proposal };
-        this.planLinkTrim();
+        const linkCleanup = this.planLinkTrim();
         if (state.job) this.step(state.job);
         if (state.job?.placed === Game.time) report.placed++;
         report.lifecycle = {
+            linkCleanup,
             proposal: state.proposal,
             job: state.job,
             last: state.last,
@@ -321,8 +336,9 @@ export class BuildingLifecycle {
             job.hold = 'permission';
             return;
         }
-        if (!safeRoom(ctx)) {
-            job.hold = 'safety';
+        const hold = cleanupHold(ctx, isLinkTrim(job) && policy.linkLifecycle === 'auto');
+        if (hold) {
+            job.hold = hold;
             return;
         }
         if (!job.cleared && isLinkTrim(job)) {
