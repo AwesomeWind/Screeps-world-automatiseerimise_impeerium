@@ -96,6 +96,8 @@ export class Population {
                 m.role === role &&
                 m.operation === details.operation &&
                 (!details.source || m.source === details.source) &&
+                (!details.minCarry ||
+                    (c.spawning ? c.body.filter(p => p.type === CARRY).length : c.getActiveBodyparts(CARRY)) >= details.minCarry) &&
                 (!details.minRanged || (c.getActiveBodyparts(RANGED_ATTACK) >= details.minRanged &&
                     (!c.hitsMax || c.hits * 2 >= c.hitsMax))) &&
                 (c.spawning ||
@@ -111,10 +113,12 @@ export class Population {
                 p.role === role &&
                 p.operation === details.operation &&
                 (!details.source || p.source === details.source) &&
+                (!details.minCarry || p.minCarry >= details.minCarry) &&
                 (!details.minRanged || p.minRanged >= details.minRanged)
         ).length;
         const queued = this.queue.filter(
-            (r) => r.role === role && r.operation === details.operation && r.source === details.source
+            (r) => r.role === role && r.operation === details.operation && r.source === details.source &&
+                (!details.minCarry || r.minCarry >= details.minCarry)
         ).length;
         const missing = Math.min(this.ctx.spawns.length, count - ready - pending - queued);
         for (let i = 0; i < missing; i++)
@@ -182,11 +186,12 @@ export class Population {
                 !kit.body.length ||
                 kit.cost > budget ||
                 (req.minWork && kit.capacity.workParts < req.minWork) ||
+                (req.minCarry && kit.capacity.carryParts < req.minCarry) ||
                 (req.minRanged && kit.body.filter((p) => p === RANGED_ATTACK).length < req.minRanged)
             )
                 break;
             const name = [req.role, spawn.id, Game.time].join('-');
-            const { priority, reason, bodyProfile, workTarget, minWork, minRanged, remoteRoom, ...assignment } = req;
+            const { priority, reason, bodyProfile, workTarget, minWork, minCarry, minRanged, remoteRoom, ...assignment } = req;
             const code = spawn.spawnCreep(kit.body, name, { memory: { colony: assignment } });
             summary.spawn = {
                 role: req.role,
@@ -203,6 +208,7 @@ export class Population {
                     ...assignment,
                     name,
                     until: Game.time + kit.body.length * 3 + 1,
+                    ...(profile === 'bulk_hauler' ? { minCarry: kit.capacity.carryParts } : {}),
                     ...(minRanged ? { minRanged } : {}),
                     ...(remoteRoom ? { remoteSpawn: { origin: remoteRoom, energy: kit.cost } } : {})
                 });

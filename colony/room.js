@@ -71,6 +71,7 @@ export class RoomEconomy {
         if (room.controller.level >= 6 && this.minerals.length)
             this.mineralStation = new MineralStation(this, this.minerals[0]);
         this.progress = new RoomProgression(this);
+        this.flow.planRecovery();
         this.early = earlyUpgrade(this);
         this.caretaker = controllerCaretaker(this);
         if (policy.localTasks === 'active') new RoomTasks(this);
@@ -285,8 +286,11 @@ export class RoomEconomy {
             this.sources.length - linked + Number(!!linked && !staffedHub)
         );
         p.need('hauler', carriers, 68, 'carry_capacity');
-        const extras = this.flow.extraHaulers();
+        const recovery = this.flow.recovery;
+        const extras = recovery?.detouring ? 0 : this.flow.extraHaulers();
         const throughput = this.links?.carrierFloor() || 0;
+        const steadyHaulers = recovery?.ground ? recovery.ground + Number(!!this.early?.feeder) : 0;
+        const groundHaulers = Math.max(throughput, carriers + extras, steadyHaulers);
         if (policy.specialists)
             this.summary.specialists = {
                 provenSources: linked,
@@ -297,25 +301,19 @@ export class RoomEconomy {
                 controllerLink: this.links?.controller?.id,
                 workers: workerTarget,
                 repairers: Number(repair),
-                groundHaulers: Math.max(carriers + extras, throughput)
+                groundHaulers
             };
-        if (extras || throughput > carriers)
+        if (recovery?.bulk || recovery?.ground)
+            p.need('hauler', 1, 67, recovery.bulk ? 'recover_field_transport' : 'maintain_field_transport', {
+                bodyProfile: 'bulk_hauler', minCarry: 10
+            });
+        if (groundHaulers > carriers)
             p.need(
                 'hauler',
-                Math.max(throughput, carriers + extras),
+                groundHaulers,
                 67,
                 extras ? 'field_backlog' : 'ground_round_trip',
-                this.tasks?.enabled &&
-                    extras &&
-                    this.room.energyCapacityAvailable >= 1000 &&
-                    this.flow.fields.some(
-                        (f) =>
-                            f.stats.pressure &&
-                            f.source.pos.getRangeTo(this.room.storage) >= 8 &&
-                            !this.links?.proven(f.source)
-                    )
-                    ? { bodyProfile: 'bulk_hauler' }
-                    : undefined
+                recovery?.bulk ? { bodyProfile: 'bulk_hauler' } : undefined
             );
         if (this.linkTrimDrain) p.need('hauler', 1, 46, 'drain_surplus_link', { bodyProfile: 'emergency_hauler' });
         const mineral = this.minerals[0];

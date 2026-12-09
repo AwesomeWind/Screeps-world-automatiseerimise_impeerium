@@ -251,6 +251,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         names.flatMap((n) => snap.rooms[n].objects.filter((o) => o.type === 'road').map((o) => o._id))
     );
     const lastHaul = new Map();
+    const warehouseCargo = process.env.REPLICA_HAUL_TRACE === '1' ? new Map() : null;
     let retirement;
     if (variant === 'retire-roads') assert.ok(ticks >= 3300);
     for (let i = 1; i <= ticks; i++) {
@@ -341,6 +342,10 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
             const units = objects.filter((o) => o.type === 'creep' && !o.spawning && o.user === bot.id);
             for (const u of units) {
                 if (!u.name.startsWith('hauler-')) continue;
+                if (warehouseCargo && !snap.creeps[u.name] && u.storeCapacity >= 500) {
+                    const bulk = (m.bulkHaulers ||= {});
+                    bulk[u.name] ||= { capacity: u.storeCapacity, first: i };
+                }
                 m.carrierTicks++;
                 const old = lastHaul.get(u._id);
                 if (old?.tick === i - 1 && (old.x !== u.x || old.y !== u.y)) {
@@ -434,6 +439,17 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
                     if (w) w.repair += e.data.energySpent || 0;
                 }
                 if (e.event !== C.EVENT_TRANSFER || e.data.resourceType !== 'energy') continue;
+                if (warehouseCargo) {
+                    if (a?.type === 'storage' && b?.name?.startsWith('hauler-'))
+                        warehouseCargo.set(b._id, (warehouseCargo.get(b._id) || 0) + v);
+                    if (a?.type === 'creep' && warehouseCargo.has(a._id)) {
+                        const tagged = Math.min(v, warehouseCargo.get(a._id));
+                        if (b?.name?.startsWith('worker-') &&
+                            Math.max(Math.abs(b.x - ctrl.x), Math.abs(b.y - ctrl.y)) <= 3)
+                            m.warehouseToUpgraders = (m.warehouseToUpgraders || 0) + tagged;
+                        warehouseCargo.set(a._id, warehouseCargo.get(a._id) - tagged);
+                    }
+                }
                 if (a?.type === 'creep' && a.name.startsWith('hauler-')) {
                     m.hauling += v;
                     if (b?.type === 'storage') m.hauledToStorage += v;
@@ -550,6 +566,10 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         }
         metrics[n].links = state.rooms[n].summary.links;
         metrics[n].tasks = state.rooms[n].summary.tasks;
+        if (warehouseCargo) {
+            metrics[n].haulRecovery = state.rooms[n].summary.energyFlow?.recovery;
+            metrics[n].lastHaulRecovery = state.rooms[n].energyFlow?.lastRecovery;
+        }
     }
     if (retirement) {
         const roads = new Set(

@@ -21,7 +21,29 @@ export function moveLocal(creep, target, range, reusePath = 7) {
     if (creep.fatigue > 0) return ERR_TIRED;
     const memory = creep.memory.colony;
     const options = { reusePath, maxRooms: 1, range };
-    if (reusePath) routeOptions(creep, target, memory, options);
+    let step;
+    if (
+        memory.role === 'hauler' && !memory.operation && target.id &&
+        target.pos?.roomName === creep.room.name && creep.pos.getRangeTo(target) > range
+    ) {
+        const previous = memory.haulStep;
+        const tile = creep.pos.x * 50 + creep.pos.y;
+        const stalled = previous?.tick === Game.time - 1 && previous.room === creep.room.name &&
+            previous.tile === tile && previous.target === target.id
+            ? previous.stalled + 1
+            : 0;
+        step = { room: creep.room.name, tile, target: target.id, stalled, retryAt: previous?.retryAt || 0 };
+        if (stalled >= 3 && Game.time >= step.retryAt) {
+            const flow = Memory.colony?.rooms?.[creep.room.name]?.energyFlow;
+            if (flow?.haulDetour?.tick !== Game.time) {
+                options.reusePath = 0;
+                options.ignoreCreeps = false;
+                step.retryAt = Game.time + 10;
+                if (flow) flow.haulDetour = { tick: Game.time, target: target.id };
+            }
+        }
+    }
+    if (options.reusePath) routeOptions(creep, target, memory, options);
     // Keep the engine's existing route, expiry and fallback. Local haulers avoid
     // repeatedly decoding and re-encoding the same path during a delivery.
     if (
@@ -34,6 +56,10 @@ export function moveLocal(creep, target, range, reusePath = 7) {
     )
         options.serializeMemory = false;
     const code = creep.moveTo(target, options);
+    if (step) {
+        if (code === OK) step.tick = Game.time;
+        memory.haulStep = step;
+    }
     if (options.costCallback && code === OK)
         memory.roadMove = { tick: Game.time, key: creep.pos.x * 50 + creep.pos.y, target: target.id };
     return code;

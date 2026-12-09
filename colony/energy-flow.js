@@ -1,6 +1,8 @@
 import { amount, free, approachable, nearest, moveLocal } from './logistics.js';
 import { recordRemoteDelivery } from './remote-ledger.js';
 
+const clearFieldBelow = 500;
+
 // All observations belong to one room. The completed window remains available through Colony.status().
 export class EnergyFlow {
     constructor(ctx) {
@@ -43,7 +45,7 @@ export class EnergyFlow {
                         Math.max(500, Math.min(1500, amount(b) + free(b, RESOURCE_ENERGY) - lead))
                 ) || drops.some((d) => d.amount >= 500);
             stats.highTicks = high ? (consecutive ? stats.highTicks || 0 : 0) + 1 : 0;
-            if (!consecutive || field.available < 500) stats.pressure = false;
+            if (!consecutive || field.available < clearFieldBelow) stats.pressure = false;
             if (stats.highTicks >= 25) stats.pressure = true;
             if (source.ticksToRegeneration > 0 && source.ticksToRegeneration <= 2) {
                 stats.beforeRefill = {
@@ -60,6 +62,7 @@ export class EnergyFlow {
         state.tick = Game.time;
         state.window.netStock = ctx.energy - state.window.openingStock;
         if (Game.time - state.window.start === 300) {
+            state.window.waiting = Object.fromEntries(this.fields.map((f) => [f.source.id, f.available]));
             if (ctx.room.controller.level === 8 && state.lastWindow?.end === state.window.start) {
                 state.window.previousStockIn = state.lastWindow.stockIn;
                 state.window.previousHarvested = state.lastWindow.harvested;
@@ -77,6 +80,74 @@ export class EnergyFlow {
             })),
             window: state.window,
             lastWindow: state.lastWindow
+        };
+    }
+    planRecovery() {
+        const { ctx, state } = this;
+        const storage = ctx.room.storage;
+        const report = ctx.summary.energyFlow;
+        if (state.lastRecovery) report.lastRecovery = state.lastRecovery;
+        if (!state.haulRecovery && !state.lastRecovery?.route && !this.fields.some((f) => f.stats.pressure)) return;
+        const fields = this.fields.filter((f) => !ctx.links?.proven(f.source));
+        const pressure = fields.filter((f) => f.stats.pressure);
+        if (!storage || !ctx.stock.includes(storage) || !fields.length) {
+            delete state.haulRecovery;
+            return;
+        }
+        const waiting = fields.reduce((n, f) => n + f.available, 0);
+        const route = [storage.id, ...fields.map((f) => f.source.id)].join('/');
+        const longHaul = ctx.room.energyCapacityAvailable >= 1000 &&
+            fields.some((f) => f.source.pos.getRangeTo(storage) >= 8);
+        const storedGround = longHaul && state.lastRecovery?.route === route ? state.lastRecovery.ground : 0;
+        const unsafe = ctx.construction.alert || ctx.summary.health !== 'stable';
+        const canReceive = free(storage, RESOURCE_ENERGY) > 0;
+        if (!state.haulRecovery && !pressure.length) {
+            if (storedGround && !unsafe && canReceive) {
+                this.recovery = { storage, ground: storedGround };
+                report.recovery = { state: 'maintaining', waiting, ground: storedGround };
+            }
+            return;
+        }
+        const episode = (state.haulRecovery ||= { since: Game.time, initialWaiting: waiting });
+        if (unsafe || !canReceive) {
+            report.recovery = { ...episode, state: 'held', waiting, reason: unsafe ? 'room_safety' : 'storage_full' };
+            return;
+        }
+        const last = state.lastWindow;
+        const recent = last && last.end <= Game.time && Game.time - last.end < 300 &&
+            last.end - last.start === 300;
+        if (
+            recent && last.start >= episode.since &&
+            fields.every((f) => f.available < clearFieldBelow && last.waiting?.[f.source.id] < clearFieldBelow)
+        ) {
+            const load = fields.reduce((n, f) => {
+                const trip = f.stats.lastWarehouseTrip;
+                if (trip?.storage === storage.id && Game.time - trip.tick < 300)
+                    return n + ((f.source.energyCapacity || 3000) * trip.ticks) / 300;
+                return n + (f.source.pos.getRangeTo(storage) >= 8 ? 750 : 250);
+            }, 0);
+            // Keep one bulk carrier and size the rest from the completed warehouse trips.
+            const ground = longHaul
+                ? Math.min(3 * fields.length, Math.max(fields.length, 1 + Math.ceil((load - 500) / 250)))
+                : 0;
+            report.recovery = state.lastRecovery = {
+                ...episode, state: 'recovered', waiting, verifiedAt: last.end, route, ground,
+                delivered: fields.reduce((n, f) => n + (last.delivered[f.source.id] || 0), 0)
+            };
+            delete state.haulRecovery;
+            if (ground) this.recovery = { storage, ground };
+            return;
+        }
+        const detouring = Game.time - (state.haulDetour?.tick ?? -Infinity) <= 10;
+        const bulk = !detouring && recent && longHaul &&
+            pressure.some((f) =>
+                f.source.pos.getRangeTo(storage) >= 8 &&
+                (last.delivered[f.source.id] || 0) <= (f.source.energyCapacity || 3000) + f.available - clearFieldBelow
+            );
+        this.recovery = { storage, bulk, detouring, ground: storedGround };
+        report.recovery = {
+            ...episode, state: 'draining', waiting,
+            reason: detouring ? 'route_detour' : bulk ? 'capacity_shortfall' : 'verify_delivery'
         };
     }
     window() {
@@ -177,6 +248,8 @@ export class EnergyFlow {
             trip.delivered = (trip.delivered || 0) + n;
             if (!trip.remaining || !amount(carrier)) {
                 stats.lastTrip = { tick: Game.time, energy: trip.delivered, ticks: Game.time - trip.start };
+                if (targetId === room.storage?.id)
+                    stats.lastWarehouseTrip = { ...stats.lastTrip, storage: targetId };
                 delete memory.fieldTrip;
             }
         }

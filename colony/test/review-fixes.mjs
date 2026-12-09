@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { reset, room, structure, creep, Position } from './world.mjs';
 import { loop } from '../main.js';
+import { moveLocal } from '../logistics.js';
 
 function home(energy = 30000) {
     reset();
@@ -15,6 +16,35 @@ function next() {
     Game.time++;
     loop();
 }
+test('a stationary hauler retries around traffic, then uses its ordinary route after moving', () => {
+    reset();
+    const r = room();
+    Memory.colony = { rooms: { [r.name]: { energyFlow: {} } } };
+    const bin = structure(r, 'container', { energy: 800 }, 31, 24);
+    const h = creep(r, 'hauler', [CARRY, MOVE], { colony: { role: 'hauler', home: r.name } });
+    const move = () => {
+        Game.time++;
+        return moveLocal(h, bin, 1);
+    };
+    for (let i = 0; i < 3; i++) {
+        assert.equal(move(), OK);
+        assert.equal(h.move.opts.reusePath, 7);
+    }
+    h.fatigue = 2;
+    assert.equal(move(), ERR_TIRED);
+    h.fatigue = 0;
+    for (let i = 0; i < 3; i++) {
+        assert.equal(move(), OK);
+        assert.equal(h.move.opts.reusePath, 7);
+    }
+    assert.equal(move(), OK);
+    assert.equal(h.move.opts.reusePath, 0);
+    assert.equal(h.move.opts.ignoreCreeps, false);
+    assert.equal(Memory.colony.rooms[r.name].energyFlow.haulDetour.tick, Game.time);
+    h.pos = new Position(h.pos.x + 1, h.pos.y, r.name);
+    assert.equal(move(), OK);
+    assert.equal(h.move.opts.reusePath, 7);
+});
 test('a repeated no-path is local, temporary, and distinct from fatigue', () => {
     reset();
     const r = room();

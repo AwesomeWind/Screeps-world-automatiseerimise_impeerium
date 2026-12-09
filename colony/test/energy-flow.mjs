@@ -165,3 +165,104 @@ assert.equal(
     true,
     'start hauling before the container fills during a slow round trip'
 );
+
+reset();
+Game.time = 1000;
+const recoveryRoom = room('W6N5', 4);
+recoveryRoom.energyAvailable = recoveryRoom.energyCapacityAvailable = 1300;
+recoveryRoom.controller.pos = new Position(42, 42, recoveryRoom.name);
+structure(recoveryRoom, 'spawn', { energy: 300 }, 33, 32);
+structure(recoveryRoom, 'tower', {}, 36, 35).store = store({ energy: 1000 }, 1000);
+for (let i = 0; i < 20; i++)
+    structure(recoveryRoom, 'extension', { energy: 50 }, 22 + i % 5, 25 + Math.floor(i / 5))
+        .store = store({ energy: 50 }, 50);
+const recoverySource = recoveryRoom.find(FIND_SOURCES)[0];
+recoverySource.pos = new Position(27, 23, recoveryRoom.name);
+recoverySource.energyCapacity = 3000;
+const mineBox = structure(recoveryRoom, 'container', {}, 28, 23);
+mineBox.store = store({ energy: 1900 }, 2000);
+const warehouse = structure(recoveryRoom, 'storage', {}, 34, 35);
+warehouse.store = store({ energy: 150000 }, 1000000);
+const member = (name, role, parts) => creep(recoveryRoom, name, parts, {
+    colony: { role, home: recoveryRoom.name }
+});
+const upgrader = member('upgrader', 'worker', [WORK, CARRY, MOVE]);
+upgrader.pos = new Position(40, 42, recoveryRoom.name);
+const recoveryMiner = member('mine', 'miner', [WORK, CARRY, MOVE]);
+recoveryMiner.memory.colony.source = recoverySource.id;
+const haulerParts = [CARRY, MOVE, CARRY, MOVE, CARRY, MOVE, CARRY, MOVE, CARRY, MOVE];
+const shuttle = member('shuttle', 'hauler', haulerParts);
+const fieldCarrier = member('field', 'hauler', haulerParts);
+const otherCarrier = member('field-other', 'hauler', haulerParts);
+shuttle.pos = new Position(38, 40, recoveryRoom.name);
+fieldCarrier.pos = new Position(39, 41, recoveryRoom.name);
+const recoveryUnits = [upgrader, member('builder2', 'worker', [WORK, CARRY, MOVE]),
+    member('builder3', 'worker', [WORK, CARRY, MOVE]), recoveryMiner, shuttle, fieldCarrier, otherCarrier];
+const recoveryMemory = {
+    healthySince: Game.time - 40,
+    earlyUpgrade: { worker: upgrader.name, feeder: shuttle.name },
+    energyFlow: {
+        tick: Game.time - 1,
+        sources: { [recoverySource.id]: { pressure: true, highTicks: 30 } },
+        lastWindow: { start: 650, end: 950, delivered: { [recoverySource.id]: 2646 } }
+    }
+};
+const recoveryPolicy = new Strategy({ active: 'empire', overrides: {}, rooms: {} }).policy(recoveryRoom.name).values;
+const recoveryContext = () => new RoomEconomy(recoveryRoom, recoveryUnits, recoveryPolicy, recoveryMemory, true);
+const recovery = recoveryContext();
+recovery.planPopulation();
+const relief = recovery.population.queue.find(q => q.role === 'hauler');
+assert.equal(relief?.bodyProfile, 'bulk_hauler', 'give an already staffed room a larger relief hauler');
+assert.equal(recovery.population.queue.filter(q => q.role === 'hauler').length, 1);
+assert.equal(recovery.early.supply(shuttle), true);
+assert.equal(shuttle.memory.colony.task.target, warehouse.id, 'feed the controller from the nearby warehouse');
+fieldCarrier.store.energy = 250;
+fieldCarrier.memory.colony.fieldTrip = { source: recoverySource.id, start: Game.time - 40, remaining: 250 };
+recovery.hauler(fieldCarrier);
+assert.equal(fieldCarrier.memory.colony.task.target, warehouse.id, 'keep the long haul assigned to the warehouse');
+warehouse.store.energy = 0;
+assert.equal(recovery.early.supply(shuttle), true);
+assert.equal(shuttle.memory.colony.task.target, mineBox.id, 'fall back to the mine when the warehouse runs dry');
+warehouse.store.energy = 150000;
+
+recoveryMemory.pending = [{ role: 'hauler', minCarry: 10, name: 'relief', until: Game.time + 60 }];
+Game.time++;
+const waiting = recoveryContext();
+waiting.planPopulation();
+assert.ok(!waiting.population.queue.some(q => q.role === 'hauler'), 'count the accepted relief spawn');
+recoveryMemory.pending = [];
+recoveryMemory.energyFlow.haulDetour = { tick: Game.time, target: mineBox.id };
+Game.time++;
+const rerouting = recoveryContext();
+rerouting.planPopulation();
+assert.equal(rerouting.summary.energyFlow.recovery.reason, 'route_detour');
+assert.ok(!rerouting.population.queue.some(q => q.role === 'hauler'), 'let the current crew recover its route first');
+mineBox.store.energy = 300;
+Game.time++;
+assert.equal(recoveryContext().summary.energyFlow.recovery.state, 'draining', 'keep the allocation until a full window verifies it');
+Game.time += 325;
+recoveryMemory.energyFlow.lastWindow = {
+    start: Game.time - 300, end: Game.time, waiting: { [recoverySource.id]: 300 },
+    delivered: { [recoverySource.id]: 3420 }
+};
+recoveryMemory.energyFlow.sources[recoverySource.id].lastWarehouseTrip = {
+    tick: Game.time - 4, energy: 250, ticks: 63, storage: warehouse.id
+};
+const verified = recoveryContext();
+assert.equal(verified.summary.energyFlow.recovery.state, 'recovered');
+assert.equal(verified.summary.energyFlow.recovery.verifiedAt, Game.time);
+recoveryUnits.splice(recoveryUnits.indexOf(fieldCarrier), 1);
+Game.time++;
+const handover = recoveryContext();
+handover.planPopulation();
+const replacements = handover.population.queue.filter(q => q.role === 'hauler');
+assert.equal(replacements.length, 1);
+assert.equal(replacements[0].bodyProfile, 'bulk_hauler', 'keep one bulk carrier after relief has ended');
+assert.equal(handover.summary.progression.feederDepot, warehouse.id, 'keep the short controller shuttle after turnover');
+structure(recoveryRoom, 'storage', {}, 35, 35).store = store({ energy: 150000 }, 1000000);
+Game.time++;
+const afterMigration = recoveryContext();
+afterMigration.planPopulation();
+assert.ok(!afterMigration.population.queue.some(q => q.bodyProfile === 'bulk_hauler'));
+assert.equal(afterMigration.summary.progression.feederDepot, undefined, 'relearn the route when its warehouse changes');
+console.log('PASS autonomous recovery capacity, controller shuttle and complete-window verification');

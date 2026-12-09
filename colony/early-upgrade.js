@@ -64,20 +64,31 @@ class ControllerStation {
                     )[0] || workers[0];
             this.state.worker = this.worker.name;
         }
-        this.feeder = available.find((c) => c.name === this.state.feeder);
-        if (!this.feeder || !amount(this.feeder)) {
+        const depot = ctx.flow.recovery?.storage;
+        if (depot && amount(depot) >= ctx.policy.reserveEnergy &&
+            ctx.flow.fields.some((f) => f.source.pos.getRangeTo(this.worker) > depot.pos.getRangeTo(this.worker)))
+            this.supplyDepot = depot;
+        let eligible = this.supplyDepot && ctx.policy.localTasks === 'active'
+            ? available.filter((c) => !ctx.memory.localTasks?.claims?.[c.name])
+            : available;
+        if (this.supplyDepot) {
+            const localShuttles = eligible.filter((c) => c.getActiveBodyparts(CARRY) < 10);
+            if (localShuttles.length) eligible = localShuttles;
+        }
+        this.feeder = eligible.find((c) => c.name === this.state.feeder);
+        if (!this.feeder || (!this.supplyDepot && !amount(this.feeder))) {
             this.feeder =
                 nearest(
                     this.worker,
-                    available.filter((c) => amount(c) > 0)
+                    eligible.filter((c) => amount(c) > 0 && (!this.supplyDepot || !c.memory.colony.fieldTrip))
                 ) ||
                 this.feeder ||
-                available.sort(
+                eligible.sort(
                     (a, b) =>
                         b.getActiveBodyparts(CARRY) - a.getActiveBodyparts(CARRY) || amount(b) - amount(a)
                 )[0];
-            this.state.feeder = this.feeder?.name;
         }
+        this.state.feeder = this.feeder?.name;
         this.crew = workers;
         this.carriers = available;
         this.state.workerId = this.worker.id;
@@ -90,6 +101,7 @@ class ControllerStation {
             goal: ctx.room.controller.level === 8 ? 'gcl' : 'rcl' + (ctx.room.controller.level + 1),
             worker: this.worker.name,
             feeder: this.feeder?.name,
+            ...(this.supplyDepot && this.feeder ? { feederDepot: this.supplyDepot.id } : {}),
             stats
         };
     }
@@ -134,6 +146,12 @@ class ControllerStation {
         )
             return false;
         const { ctx, worker } = this;
+        const depot = this.supplyDepot;
+        if (
+            depot && creep.memory.colony.fieldTrip &&
+            !(creep === this.feeder && creep.pos.isNearTo(worker)) &&
+            ctx.freight.space(depot, RESOURCE_ENERGY) > 0 && approachable(creep, depot)
+        ) return false;
         if (amount(creep)) {
             const receivers = this.crew.filter(
                 (c) =>
@@ -148,7 +166,10 @@ class ControllerStation {
             if (receivers.length) return ctx.flow.deliver(creep, receivers[0]);
         }
         if (creep !== this.feeder) return false;
-        if (!amount(creep)) return ctx.flow.collect(creep);
+        if (!amount(creep)) {
+            if (depot && ctx.freight.collect(creep, depot, RESOURCE_ENERGY)) return true;
+            return ctx.flow.collect(creep);
+        }
         if (worker.pos.getRangeTo(ctx.room.controller) > 3) return false;
         // Travel during the worker's remaining fuel time, even if its inventory is currently full.
         const empty = nearest(
