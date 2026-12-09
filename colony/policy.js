@@ -1,8 +1,18 @@
 import { lifecycleDefaults, checkLifecycleMode } from './lifecycle-policy.js';
 
+const perimeterDefaults = {
+    perimeterDefense: 'off',
+    perimeterRampartLimit: 0,
+    perimeterExtraRamparts: 3,
+    perimeterAttackLimit: 2,
+    perimeterHealLimit: 2
+};
+
 const defaults = {
     ...lifecycleDefaults,
+    ...perimeterDefaults,
     remoteLimit: 0,
+    remoteGuardTarget: '',
     colonyLimit: 0,
     colonyTarget: '',
     expansionSlots: 1,
@@ -17,6 +27,8 @@ const defaults = {
     defenders: 1,
     buildSites: 3,
     fortifyEarly: false,
+    rampartMaintenance: 'all',
+    criticalRampartHits: 50000,
     retireRoads: false,
     roadRemoval: 'observe',
     protectLastSpawn: true,
@@ -65,18 +77,33 @@ function check(key, value) {
         throw Error('Unknown reaction');
     if (key === 'commodity' && !has(COMMODITIES, value)) throw Error('Unknown commodity');
     if (key === 'colonyTarget' && value && !roomName(value)) throw Error('Invalid colony target');
+    if (key === 'remoteGuardTarget' && value && !roomName(value)) throw Error('Invalid remote guard target');
     if (key === 'portalRoom' && value && !roomName(value)) throw Error('Invalid portal destination room');
     if (key === 'portalShard' && value && !/^[a-zA-Z0-9_-]{1,64}$/.test(value))
         throw Error('Invalid portal shard');
     if (key === 'localTasks' && !['observe', 'active'].includes(value)) throw Error('Invalid task mode');
     if (key === 'purchaseMode' && !['observe', 'buy', 'disabled'].includes(value))
         throw Error('Invalid purchase mode');
+    if (key === 'perimeterDefense' && !['off', 'seal', 'fortify'].includes(value))
+        throw Error('Invalid perimeter defense mode');
+    if (key === 'rampartMaintenance' && !['all', 'targeted'].includes(value))
+        throw Error('Invalid rampart maintenance mode');
     if (key === 'roadRemoval' && !['disabled', 'observe', 'decay', 'remove'].includes(value))
         throw Error('Invalid road removal mode');
     if (key === 'portalMode' && !['off', 'survey', 'named'].includes(value))
         throw Error('Invalid portal mode');
     if (key === 'expansionFocus' && !['local', 'remote', 'portal'].includes(value))
         throw Error('Invalid expansion focus');
+}
+
+export function perimeterSettings(policy) {
+    const mode = policy.perimeterDefense ?? perimeterDefaults.perimeterDefense;
+    const limit = policy.perimeterRampartLimit ?? perimeterDefaults.perimeterRampartLimit;
+    const extra = policy.perimeterExtraRamparts ?? perimeterDefaults.perimeterExtraRamparts;
+    const attackLimit = policy.perimeterAttackLimit ?? perimeterDefaults.perimeterAttackLimit;
+    const healLimit = policy.perimeterHealLimit ?? perimeterDefaults.perimeterHealLimit;
+    const key = mode === 'fortify' ? [mode, limit, extra, attackLimit, healLimit].join('/') : mode + '/' + limit;
+    return { mode, limit, extra, attackLimit, healLimit, key };
 }
 
 function specialistStage(name, setting) {
@@ -114,6 +141,10 @@ export class Strategy {
             sources = {};
         for (const [source, layer] of layers) {
             for (const [key, value] of Object.entries(layer || {})) {
+                if (key === 'mineralStand') {
+                    delete layer[key];
+                    continue;
+                }
                 values[key] = value;
                 sources[key] = source;
             }

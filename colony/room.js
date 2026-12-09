@@ -13,6 +13,7 @@ import { repairQuota, runRepairer, runDistributor } from './specialists.js';
 import { earlyUpgrade } from './early-upgrade.js';
 import { RoomProgression } from './progression.js';
 import { controllerCaretaker } from './controller-care.js';
+import { MineralStation } from './mineral-station.js';
 
 // When all owned buildings of a type fit, the controller cannot disable any of them.
 function activeBuildings(room, structures) {
@@ -67,6 +68,8 @@ export class RoomEconomy {
         this.roads?.closeWindow();
         if (!controllerAccess) this.summary.controllerBlock = 'controller_access_required';
         this.assess();
+        if (room.controller.level >= 6 && this.minerals.length)
+            this.mineralStation = new MineralStation(this, this.minerals[0]);
         this.progress = new RoomProgression(this);
         this.early = earlyUpgrade(this);
         this.caretaker = controllerCaretaker(this);
@@ -107,7 +110,7 @@ export class RoomEconomy {
                 ...this.stock,
                 ...this.byType(STRUCTURE_LAB),
                 ...this.byType(STRUCTURE_FACTORY),
-                ...this.members.filter((c) => c.room.name === this.room.name)
+                ...this.members.filter((c) => c.room.name === this.room.name && !c.memory.colony.operation)
             ];
             this.stockTotals.set(
                 res,
@@ -314,8 +317,10 @@ export class RoomEconomy {
                     ? { bodyProfile: 'bulk_hauler' }
                     : undefined
             );
+        if (this.linkTrimDrain) p.need('hauler', 1, 46, 'drain_surplus_link', { bodyProfile: 'emergency_hauler' });
         const mineral = this.minerals[0];
-        if (
+        if (this.mineralStation) this.mineralStation.plan();
+        else if (
             policy.industry &&
             this.canInvest &&
             mineral?.mineralAmount &&
@@ -614,10 +619,17 @@ export class RoomEconomy {
                 if (this.intactNetwork) return 0;
             }
         }
-        return Math.min(
-            s.hitsMax * 0.65,
-            [STRUCTURE_RAMPART, STRUCTURE_WALL].includes(s.structureType) ? 50000 : Infinity
-        );
+        if (s.structureType === STRUCTURE_RAMPART) {
+            if (this.construction.skipRampartMaintenance(s)) return 0;
+            let target = 50000;
+            if (this.policy.criticalRampartHits > target && this.energy >= this.policy.reserveEnergy) {
+                const covered = this.construction.coveredAsset(s.pos);
+                if (covered === STRUCTURE_SPAWN || covered === STRUCTURE_STORAGE)
+                    target = this.policy.criticalRampartHits;
+            }
+            return Math.min(s.hitsMax * 0.65, target);
+        }
+        return Math.min(s.hitsMax * 0.65, s.structureType === STRUCTURE_WALL ? 50000 : Infinity);
     }
     urgentRepair(creep) {
         const candidates = (this.decaying ||= this.repairTargets().filter((s) => {
@@ -663,7 +675,6 @@ export class RoomEconomy {
             res === RESOURCE_ENERGY &&
             this.early &&
             creep.pos.getRangeTo(this.room.controller) <= 4 &&
-            (this.progress.goal !== 'produce' || !this.freight.requests.length) &&
             this.early.supply(creep)
         ) {
             this.tasks.release(creep.name);
@@ -678,12 +689,7 @@ export class RoomEconomy {
             if ((!from || this.flow.nearField(from, 2)) && this.flow.collect(creep)) return;
             if (from && this.freight.collect(creep, from, RESOURCE_ENERGY)) return;
         }
-        if (
-            this.early &&
-            (this.progress.goal !== 'produce' || !this.freight.requests.length) &&
-            this.early.supply(creep)
-        )
-            return;
+        if (this.early?.supply(creep)) return;
         if (res === RESOURCE_ENERGY && creep.memory.colony.fieldTrip) {
             const sink =
                 this.stock.find((s) => this.freight.space(s, res) > 0 && approachable(creep, s)) ||
@@ -820,7 +826,13 @@ export class RoomEconomy {
             case 'miner':
                 return this.miner(creep);
             case 'driller':
-                return this.miner(creep, true);
+                return this.mineralStation?.usesFixedStand()
+                    ? this.mineralStation.releaseDriller(creep)
+                    : this.miner(creep, true);
+            case 'mineralMiner':
+                return this.mineralStation?.runMiner(creep);
+            case 'mineralHauler':
+                return this.mineralStation ? this.mineralStation.runHauler(creep) : this.hauler(creep);
             case 'distributor':
                 return runDistributor(this, creep);
             case 'repairer':

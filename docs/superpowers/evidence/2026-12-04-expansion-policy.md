@@ -37,3 +37,9 @@ for trial in contest portal-first two-slots survey landing before receiver after
 done
 node colony/test/run-stress.cjs
 ```
+
+## shard3 发布
+
+2026-12-04，北京时间约 17:46。写入前读取的官服 tick 为 84661947。MCP 回读确认 `colony-641d245` 为 activeWorld，main 为 284,582 字节，SHA-256 与私服验收包相同。原活动分支 `colony-9a14dca` 保留可供回退。
+
+上线后 tick 84661951–84661973，W49N41 的 Lab 工地进度从 31,777 增至 31,977。两房均报告 stable。W49N42 在发布前已达 RCL 3；窗口内有工人获派 Extension 工地并向其移动，三处工地进度在端点读数间持平。MCP 读到当前战略为 develop、支援占用为 0、可用 GCL 名额为 2，且没有跨分片远征记录。

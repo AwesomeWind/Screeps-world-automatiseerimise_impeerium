@@ -300,6 +300,13 @@ function resolveSpec(role, room, context, capacity) {
         };
     }
 
+    if (profile === 'mineral_miner') {
+        return {
+            base: [WORK, MOVE],
+            steps: [{ parts: [WORK, WORK, MOVE], maxApplications: 5 }]
+        };
+    }
+
     if (profile === 'source_miner') {
         return {
             base: [WORK, CARRY, MOVE],
@@ -362,6 +369,16 @@ function resolveSpec(role, room, context, capacity) {
 
     if (profile === 'ranged_defender') {
         return rangedDefenderSpec(capacity);
+    }
+
+    if (profile === 'remote_guard') {
+        return {
+            base: [RANGED_ATTACK, MOVE],
+            steps: [
+                { parts: [RANGED_ATTACK, MOVE], typeLimits: { [RANGED_ATTACK]: 4 } },
+                { parts: [TOUGH, MOVE], maxApplications: 2 }
+            ]
+        };
     }
 
     if (profile === 'melee_defender' || role === 'defender') {

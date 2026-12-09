@@ -1,6 +1,8 @@
 import { amount, free, nearest, approachable, moveLocal } from './logistics.js';
 import { linkAccessCheck } from './blueprint.js';
 
+export const LINK_PLAN_REVISION = 3;
+
 const distance = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
 const key = (p) => p.x * 50 + p.y;
 const walkable = (s) =>
@@ -28,6 +30,10 @@ function sharedPositions(ctx, a, b) {
             cells.push(new RoomPosition(x, y, ctx.room.name));
         }
     return cells;
+}
+
+function sourceForLink(ctx, pos) {
+    return ctx.sources.find((s) => distance(s.pos, pos) <= 2 && sharedPositions(ctx, s.pos, pos).length);
 }
 
 function controllerPositions(ctx, pos) {
@@ -62,9 +68,7 @@ export class EnergyLinks {
                 };
                 for (const link of links) {
                     if (!hub || receivers.includes(link)) continue;
-                    const source = ctx.sources.find(
-                        (s) => s.pos.getRangeTo(link) <= 2 && sharedPositions(ctx, s.pos, link.pos).length
-                    );
+                    const source = sourceForLink(ctx, link.pos);
                     if (source) geometry.sources[link.id] = source.id;
                 }
                 if (hub && ctx.policy.specialists) {
@@ -118,10 +122,12 @@ export class EnergyLinks {
             objectId: from,
             data: { targetId: to, amount: n }
         } = event;
-        const stats = (w.links ||= { hub: this.hub.id, sent: {}, received: 0, stored: 0 });
+        const stats = (w.links ||= { hub: this.hub.id, sent: {}, sentByLink: {}, received: 0, stored: 0 });
+        if (stats.hub !== this.hub.id) delete stats.sentByLink;
         if (this.senders.has(from) && to === this.hub.id) {
             const source = this.senders.get(from);
             stats.sent[source] = (stats.sent[source] || 0) + n;
+            if (stats.sentByLink) stats.sentByLink[from] = (stats.sentByLink[from] || 0) + n;
             stats.received += n - Math.ceil(n * LINK_LOSS_RATIO);
             this.ctx.memory.lastLinkTransfer = Game.time;
         } else if (this.controller && from === this.hub.id && to === this.controller.id) {
@@ -167,6 +173,21 @@ export class EnergyLinks {
             w.sent[source.id] >= source.energyCapacity * 0.75 &&
             (w.stored || 0) + (relayed ? Math.min(w.forwarded || 0, w.controllerUsed || 0) : 0) >=
                 w.received * 0.8
+        );
+    }
+    provenReplacement(link, source) {
+        const { ctx } = this;
+        const prior = ctx.flow.state.lastWindow;
+        const sent = prior?.links?.sentByLink;
+        const age = Game.time - (prior?.end ?? -Infinity);
+        if (
+            !sent || prior.end - prior.start !== 300 || age < 0 || age >= 300 || sent[link.id] ||
+            ctx.flow.state.window?.links?.sentByLink?.[link.id] || !this.proven(source)
+        ) return;
+        return this.routes.get(source.id)?.find((other) =>
+            other.id !== link.id &&
+            ctx.memory.layout?.cells.some((p) => p.type === 'link' && key(p) === key(other.pos)) &&
+            sent[other.id] >= source.energyCapacity * 0.75
         );
     }
     carrierFloor() {
@@ -398,124 +419,107 @@ export class EnergyLinks {
     }
 }
 
-// Adopt existing links and sites first, including layouts created before link planning existed.
+// Select the target network. Construction counts the actual buildings and sites separately.
 export function planEnergyLinks(ctx, cells, occupied) {
-    const stock = ctx.room.storage,
-        limit = CONTROLLER_STRUCTURES.link?.[ctx.room.controller.level] || 0;
+    const stock = ctx.room.storage;
+    const limit = CONTROLLER_STRUCTURES.link?.[ctx.room.controller.level] || 0;
+    const previous = new Set(cells.filter((c) => c.type === 'link').map(key));
+    for (let i = cells.length - 1; i >= 0; i--) {
+        if (cells[i].type === 'link') cells.splice(i, 1);
+    }
     if (!stock || limit < 2) return;
-    const placed = new Map();
-    for (const c of cells.filter((c) => c.type === 'link')) placed.set(key(c), c);
-    for (const s of [...ctx.structures, ...ctx.sites].filter((s) => s.my && s.structureType === 'link')) {
-        const p = { type: 'link', x: s.pos.x, y: s.pos.y };
-        if (!cells.some((c) => c.type === 'link' && key(c) === key(p))) cells.push(p);
-        placed.set(key(p), p);
-    }
-    if (placed.size >= limit) return;
-    const reserved = new Set([...cells.map(key), ...(ctx.memory.layout?.labAccess || [])]);
-    const soleAccess = new Set(
-        cells.filter((c) => !['road', 'container', 'rampart'].includes(c.type)).map(key)
-    );
+
+    const existing = [...ctx.structures, ...ctx.sites].filter((s) => s.my && s.structureType === 'link');
+    const reserved = new Set([
+        ...cells.filter((c) => c.type !== 'rampart').map(key),
+        ...(ctx.memory.layout?.labAccess || []),
+        ...(ctx.memory.lifecycle?.excluded || []).filter((c) => c.type === 'link').map(key)
+    ]);
     const natural = [ctx.room.controller, ...ctx.sources, ...ctx.minerals].map((o) => o.pos);
-    const usable = (a, b) => sharedPositions(ctx, a, b).some((p) => !soleAccess.has(key(p)));
-    const check = linkAccessCheck(ctx, cells);
-    const committed = [];
-    const choose = (origin, sender = false, validate = () => true) => {
-        const options = [];
-        for (let x = origin.x - 1; x <= origin.x + 1; x++)
-            for (let y = origin.y - 1; y <= origin.y + 1; y++) {
-                const p = { x, y, type: 'link' };
-                if (
-                    x < 2 ||
-                    y < 2 ||
-                    x > 47 ||
-                    y > 47 ||
-                    reserved.has(key(p)) ||
-                    (sender && distance(p, stock.pos) <= 1) ||
-                    (occupied.get(key(p)) || []).some((t) => t !== 'rampart') ||
-                    natural.some((n) => key(n) === key(p)) ||
-                    ctx.room.getTerrain().get(x, y) & TERRAIN_MASK_WALL ||
-                    !usable(origin, p)
-                )
-                    continue;
-                options.push(p);
-            }
-        return options
-            .sort((a, b) => distance(a, stock.pos) - distance(b, stock.pos) || key(a) - key(b))
-            .find(validate);
-    };
-    const add = (p) => {
-        committed.push(p);
-        placed.set(key(p), p);
-        reserved.add(key(p));
-        soleAccess.add(key(p));
-        cells.push(p);
-    };
-    const hub = [...placed.values()].find((p) => distance(p, stock.pos) <= 1);
-    const newHub = hub
-        ? null
-        : choose(stock.pos, false, (p) => check([sharedPositions(ctx, stock.pos, p)], [p]));
-    if (!hub && !newHub) return;
-    if (newHub) {
-        reserved.add(key(newHub));
-        soleAccess.add(key(newHub));
-    }
-    for (const s of [...ctx.sources].sort(
-        (a, b) => distance(b.pos, stock.pos) - distance(a.pos, stock.pos)
-    )) {
-        const accessiblePair = (p) =>
-            check(
-                [sharedPositions(ctx, stock.pos, hub || newHub), sharedPositions(ctx, s.pos, p)],
-                [...committed, hub || newHub, p]
+    const accessible = linkAccessCheck(ctx, cells);
+    const selected = [];
+    const work = [];
+    const candidateOrder = (origin) => (a, b) =>
+        distance(a, origin) - distance(b, origin) ||
+        distance(a, stock.pos) - distance(b, stock.pos) ||
+        key(a) - key(b);
+    const canBuild = (p) =>
+        p.x >= 2 && p.x <= 47 && p.y >= 2 && p.y <= 47 &&
+        !reserved.has(key(p)) &&
+        !(occupied.get(key(p)) || []).some((t) => t !== 'rampart') &&
+        !natural.some((n) => key(n) === key(p)) &&
+        !(ctx.room.getTerrain().get(p.x, p.y) & TERRAIN_MASK_WALL);
+
+    function select(origin, newRange, existingRange, workFor, preferred, deliveries = {}) {
+        const order = candidateOrder(origin);
+        const fit = (pos, reused) => {
+            if (reserved.has(key(pos))) return;
+            const places = workFor(pos, reused);
+            if (places?.length && accessible([...work, ...places], [...selected, pos]))
+                return { pos, places, reused };
+        };
+        // Reuse a working asset, then a compatible site, before choosing a fresh tile.
+        const installed = existing
+            .filter((s) => distance(s.pos, origin) <= existingRange)
+            .sort((a, b) =>
+                (deliveries[b.id] || 0) - (deliveries[a.id] || 0) ||
+                Number(b.id === preferred) - Number(a.id === preferred) ||
+                Number(a.progressTotal != null) - Number(b.progressTotal != null) ||
+                order(a.pos, b.pos)
             );
-        const sender = [...placed.values()].some(
-            (p) =>
-                distance(p, stock.pos) > 1 && distance(p, s.pos) <= 2 && usable(s.pos, p) && accessiblePair(p)
+        for (const s of installed) {
+            const choice = fit(s.pos, true);
+            if (choice) return choice;
+        }
+        const spots = [];
+        for (let x = origin.x - newRange; x <= origin.x + newRange; x++) {
+            for (let y = origin.y - newRange; y <= origin.y + newRange; y++) {
+                const p = { x, y };
+                if (canBuild(p)) spots.push(p);
+            }
+        }
+        const ranked = spots.sort((a, b) =>
+            Number(previous.has(key(b))) - Number(previous.has(key(a))) || order(a, b)
         );
-        if (!sender) {
-            if (placed.size + (newHub && !placed.has(key(newHub)) ? 2 : 1) > limit) continue;
-            const p = choose(s.pos, true, accessiblePair);
-            if (!p) continue;
-            if (newHub && !placed.has(key(newHub))) add(newHub);
-            add(p);
-        } else if (newHub && !placed.has(key(newHub))) add(newHub);
+        for (const p of ranked) {
+            const choice = fit(p, false);
+            if (choice) return choice;
+        }
     }
-    if (!ctx.policy.specialists || placed.size >= limit || !placed.has(key(hub || newHub))) return;
-    const controller = ctx.room.controller.pos;
-    const senders = [...placed.values()].filter(
-        (p) =>
-            distance(p, stock.pos) > 1 &&
-            ctx.sources.some(
-                (source) => distance(p, source.pos) <= 2 && sharedPositions(ctx, source.pos, p).length
-            )
-    );
-    if (
-        !ctx.sources.every((source) =>
-            senders.some((p) => distance(p, source.pos) <= 2 && sharedPositions(ctx, source.pos, p).length)
-        )
-    )
-        return;
-    if (
-        [...placed.values()].some(
-            (p) =>
-                distance(p, stock.pos) > 1 &&
-                !senders.includes(p) &&
-                controllerPositions(ctx, p).some((p) => !soleAccess.has(key(p)))
-        )
-    )
-        return;
-    const positions = [
-        sharedPositions(ctx, stock.pos, hub || newHub),
-        ...ctx.sources.map((source) =>
-            senders.flatMap((p) => (distance(p, source.pos) <= 2 ? sharedPositions(ctx, source.pos, p) : []))
-        )
-    ];
-    const output = choose(
-        controller,
-        false,
-        (p) =>
-            distance(p, stock.pos) > 1 &&
-            ctx.sources.every((s) => distance(p, s.pos) > 2) &&
-            check([...positions, controllerPositions(ctx, p)], [...committed, p])
-    );
-    if (output) add(output);
+
+    function add({ pos, places }) {
+        selected.push({ type: 'link', x: pos.x, y: pos.y });
+        reserved.add(key(pos));
+        work.push(...places);
+    }
+
+    const live = ctx.links;
+    const hub = select(stock.pos, 1, 1, (p, reused) => {
+        const shared = sharedPositions(ctx, stock.pos, p);
+        if (accessible([shared], [p])) return [shared];
+        // Compatible legacy hubs can have separate accessible tiles for each structure.
+        if (reused) return [sharedPositions(ctx, stock.pos, stock.pos), sharedPositions(ctx, p, p)];
+    }, live?.hub?.id);
+    if (!hub) return;
+    add(hub);
+
+    const sources = [...ctx.sources].sort((a, b) => distance(b.pos, stock.pos) - distance(a.pos, stock.pos));
+    const delivered = ctx.flow?.state?.lastWindow?.links;
+    const sentByLink = delivered?.hub === live?.hub?.id ? delivered?.sentByLink : undefined;
+    for (const source of sources) {
+        if (selected.length >= limit) break;
+        const sender = select(source.pos, 2, 2, (p) => {
+            if (distance(p, stock.pos) > 1 && sourceForLink(ctx, p) === source)
+                return [sharedPositions(ctx, source.pos, p)];
+        }, live?.routes?.get(source.id)?.[0]?.id, sentByLink);
+        if (sender) add(sender);
+    }
+
+    if (ctx.policy.specialists && selected.length === sources.length + 1 && selected.length < limit) {
+        const relay = select(ctx.room.controller.pos, 1, 4, (p) => {
+            if (distance(p, stock.pos) > 1 && !sourceForLink(ctx, p)) return [controllerPositions(ctx, p)];
+        }, live?.controller?.id);
+        if (relay) add(relay);
+    }
+    if (hub.reused || selected.length > 1) cells.push(...selected);
 }

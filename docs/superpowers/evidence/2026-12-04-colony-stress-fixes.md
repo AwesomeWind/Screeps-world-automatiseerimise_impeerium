@@ -54,3 +54,9 @@ node --no-node-snapshot colony/test/private-server.cjs progress-feed-gap-long
 ```
 
 同条件基线可在各条 `private-server.cjs` 命令末尾追加旧构建路径。
+
+## shard3 发布
+
+北京时间 2026-12-04 约 16:17，官服接受正式世界分支切换，写入前读取的 tick 为 84660701。MCP 随后确认 `colony-9a14dca` 为 activeWorld，main 为 252,587 字节，SHA-256 与上文私服候选相同。之前的 `colony-1008d55` 保留。发布前实读账号仅在 shard3 有 CPU 配额和房间。
+
+上线后在 tick 84660711 和 84660728 读取官服对象。W49N42 的 RCL 2 进度从 44,565 增至 44,577，末次有一名活动 miner 和四名活动 hauler。W49N41 的 Lab 工地在窗口内均为 14,877 / 50,000。MCP 在 tick 84660728 读到主房储备 12,342，目标 rebuild_reserve，控制器保养 standby，剩余 144,253 tick；两房健康摘要均为 stable。此次观察未触发敌袭、濒临降级或工业补料等压力条件。

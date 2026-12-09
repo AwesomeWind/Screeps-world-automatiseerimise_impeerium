@@ -104,10 +104,13 @@ const cells = saved.layout.cells;
 for (const [type, x, y] of blocked)
     assert.ok(!cells.some((c) => c.type === type && c.x === x && c.y === y), type + ' left on road');
 for (const c of fixed) assert.ok(cells.some((p) => p.type === c.type && p.x === c.x && p.y === c.y));
-for (const type of new Set(legacy.map((c) => c.type)))
+for (const type of new Set(legacy.filter((c) => c.type !== 'rampart').map((c) => c.type)))
     assert.equal(cells.filter((c) => c.type === type).length, legacy.filter((c) => c.type === type).length);
-for (const c of cells.filter((c) => c.type === 'rampart'))
-    assert.ok(cells.some((p) => ['spawn', 'tower'].includes(p.type) && p.x === c.x && p.y === c.y));
+assert.deepEqual(
+    cells.filter((c) => c.type === 'rampart').map((c) => [c.x, c.y]),
+    [[30, 24], [32, 24]],
+    'covers follow the physical spawn and terminal'
+);
 const stable = JSON.stringify(cells);
 Game.time += 25;
 loop();

@@ -56,11 +56,21 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
     )
         ? require('./private-lifecycle.cjs')(server, snap, variant)
         : null;
+    const linkReplan = variant === 'link-replan' ? require('./private-link-replan.cjs')(server, snap, home) : null;
+    const linkTrim = ['link-trim', 'link-auto-trim'].includes(variant)
+        ? require('./private-link-trim.cjs')(server, snap, home, variant === 'link-auto-trim')
+        : null;
+    const rampartBudget = ['rampart-baseline', 'rampart-targeted', 'rampart-thick'].includes(variant)
+        ? require('./private-rampart-budget.cjs')(snap, home, variant, ticks)
+        : null;
     const specialists = process.env.REPLICA_SPECIALISTS
         ? require('./private-specialists.cjs')(db, snap, home, process.env.REPLICA_SPECIALISTS)
         : null;
     const procurement = ['procurement-observe', 'procurement-buy'].includes(variant)
         ? require('./private-procurement.cjs')(server, snap, home, variant)
+        : null;
+    const revenue = ['revenue', 'revenue-baseline'].includes(variant)
+        ? require('./private-revenue.cjs')(server, snap, home, variant === 'revenue')
         : null;
     const knownCreeps = new Set(
         Object.values(snap.rooms).flatMap((r) =>
@@ -118,6 +128,10 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
                 variant === 'remove-roads' ||
                 lifecycle ||
                 procurement ||
+                revenue ||
+                linkReplan ||
+                rampartBudget ||
+                linkTrim ||
                 care,
             'Unknown replica variant'
         );
@@ -165,6 +179,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
             haulMoves: 0,
             emptyMoves: 0,
             hauledToStorage: 0,
+            hauledToTerminal: 0,
             carrierTicks: 0,
             loadedTicks: 0,
             loadedStalls: 0,
@@ -197,6 +212,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
     if (specialists) specialists.setup();
     if (lifecycle) await lifecycle.setup(bot);
     if (procurement) await procurement.setup(bot);
+    if (revenue) await revenue.setup(bot);
     const extraFile = process.env.REPLICA_MEMORY_EXTRA;
     const extra = extraFile ? JSON.parse(fs.readFileSync(extraFile, 'utf8')) : {};
     if (['colony', 'creeps'].some((key) => Object.hasOwn(extra, key)))
@@ -256,6 +272,8 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         }
         await server.tick();
         if (lifecycle) await lifecycle.sample(i, bot);
+        if (linkReplan) await linkReplan.sample(i, bot);
+        if (linkTrim) await linkTrim.sample(i, bot);
         // Sample both rooms in two RPCs after settlement. Static structures need no per-tick reread.
         const [samples, logs, cpuRow] = await Promise.all([
             db['rooms.objects'].find({
@@ -269,7 +287,8 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
                         'link',
                         'storage',
                         'terminal',
-                        ...(procurement ? ['lab', 'factory'] : [])
+                        ...(procurement ? ['lab', 'factory'] : []),
+                        ...(rampartBudget ? ['rampart'] : [])
                     ]
                 }
             }),
@@ -287,11 +306,15 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
                 m = metrics[n],
                 ctrl = objects.find((o) => o.type === 'controller');
             assert.equal(ctrl?.user, bot.id, 'lost room ' + n);
+            if (revenue && n === home) await revenue.sample(i, bot, objects, JSON.parse(raw || '[]'), C);
             if (procurement && n === home) {
                 procurement.events(i, JSON.parse(raw || '[]'), C, byId);
                 if (i % 5 === 0) procurement.sample(i, objects, JSON.parse(await bot.memory).colony);
             }
             if (lifecycle && n === home) lifecycle.events(i, JSON.parse(raw || '[]'), C, byId);
+            if (linkReplan && n === home) linkReplan.events(i, JSON.parse(raw || '[]'), C, byId);
+            if (rampartBudget && n === home) rampartBudget.events(i, JSON.parse(raw || '[]'), C, objects, byId);
+            if (linkTrim && n === home) linkTrim.events(i, JSON.parse(raw || '[]'), C);
             if (specialists && n === home) {
                 specialists.events(i, JSON.parse(raw || '[]'), C, byId);
                 await specialists.observeSpawn(i, objects, bot);
@@ -406,6 +429,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
                 if (a?.type === 'creep' && a.name.startsWith('hauler-')) {
                     m.hauling += v;
                     if (b?.type === 'storage') m.hauledToStorage += v;
+                    if (b?.type === 'terminal') m.hauledToTerminal += v;
                 }
                 if (a?.type === 'creep' && a.name.startsWith('miner-') && b?.type === 'link')
                     m.minedToLink += v;
@@ -562,7 +586,11 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
     if (specialists) result.specialists = specialists.finish(state);
     if (taskAlert) result.taskAlert = taskAlert.finish();
     if (lifecycle) result.lifecycle = await lifecycle.finish(state);
+    if (linkReplan) result.linkReplan = await linkReplan.finish(state);
+    if (rampartBudget) result.rampartBudget = rampartBudget.finish(state);
+    if (linkTrim) result.linkTrim = await linkTrim.finish(state);
     if (procurement) result.procurement = await procurement.finish(bot, state);
+    if (revenue) result.revenue = await revenue.finish(bot, state);
     if (process.env.REPLICA_RESULT)
         fs.writeFileSync(process.env.REPLICA_RESULT, JSON.stringify(result, null, 2));
     console.log(

@@ -49,7 +49,7 @@ export class TaskQueue {
 export function shipmentReceipt(job, creep, events) {
     const collecting = (job.phase || job.stage) === 'collect';
     const from = collecting ? job.from : creep.id;
-    const to = collecting ? creep.id : job.to;
+    const to = collecting ? creep.id : job.pending.to || job.to;
     return Math.min(
         job.pending.amount,
         events.reduce(

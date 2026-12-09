@@ -1,5 +1,6 @@
 import { amount, free } from './logistics.js';
 import { Procurement } from './procurement.js';
+import { energyBudget, settleCash } from './revenue.js';
 import { affordable } from './terminal-market.js';
 import { available } from './account-market.js';
 
@@ -319,6 +320,9 @@ class Industry {
             this.factory();
         }
         const { room, policy, freight, canInvest, energy } = this.ctx;
+        this.energyExport = energyBudget(this.ctx, this.protected.energy || 0);
+        this.ctx.summary.economy = { energyExport: this.energyExport, cash: this.ctx.memory.roomCash };
+        if (!canInvest && this.energyExport.reason === 'ready') this.ctx.fieldExportTerminal = room.terminal;
         if (
             canInvest &&
             room.storage &&
@@ -329,7 +333,8 @@ class Industry {
             const fuel = Math.min(
                 5000 - amount(room.terminal),
                 energy - policy.reserveEnergy,
-                amount(room.storage)
+                amount(room.storage),
+                freight.space(room.terminal, RESOURCE_ENERGY)
             );
             freight.order(room.storage, room.terminal, RESOURCE_ENERGY, fuel);
             if (policy.trade)
@@ -353,12 +358,15 @@ class Industry {
 export class Production {
     constructor(state, contexts) {
         this.contexts = contexts;
+        if (!state.cashLedger || Game.time % 10 === 0) settleCash(state, contexts);
         this.procurement = new Procurement(state, contexts);
+        this.priceRules = state.priceRules || {};
         this.boosts = state.boosts;
         this.incoming = new Map();
         this.received = new Map();
         this.plans = new Map();
         this.sold = new Map();
+        this.bids = new Map();
         for (const name of Object.keys(this.boosts)) if (!Game.creeps[name]) delete this.boosts[name];
     }
     plan(ctx) {
@@ -383,7 +391,7 @@ export class Production {
         if (
             industry &&
             ctx.stock.includes(ctx.room.terminal) &&
-            ctx.canInvest &&
+            (ctx.canInvest || (industry.energyExport.reason === 'ready' && industry.energyExport.terminalEnergy > 0)) &&
             !ctx.room.terminal.cooldown &&
             Game.time >= (ctx.memory.nextTrade || 0)
         ) {
@@ -391,11 +399,16 @@ export class Production {
             this.terminal(ctx, industry);
         }
     }
+    buyOrders(resource) {
+        if (!this.bids.has(resource))
+            this.bids.set(resource, Game.market.getAllOrders({ type: ORDER_BUY, resourceType: resource }) || []);
+        return this.bids.get(resource);
+    }
     terminal(ctx, industry) {
         const t = ctx.room.terminal;
         const energy = this.shippingEnergy(ctx, industry);
         if (!energy) return;
-        const recipients = this.contexts
+        const recipients = (ctx.canInvest ? this.contexts : [])
             .filter(
                 (other) => other !== ctx && other.room.terminal && other.stock.includes(other.room.terminal)
             )
@@ -452,30 +465,37 @@ export class Production {
             }
         }
         if (!ctx.policy.trade) return;
-        let best;
+        const energyFloor = Math.max(ctx.policy.energyPrice, this.priceRules[RESOURCE_ENERGY]?.manual || 0);
+        let best, bestEnergy;
         for (const res of Object.keys(t.store)) {
+            const exportingEnergy = res === RESOURCE_ENERGY;
+            if (exportingEnergy ? industry.energyExport.reason !== 'ready' : !ctx.canInvest) continue;
             const surplus = this.saleStock(ctx, industry, res).surplus;
             if (surplus <= 0) continue;
-            const orders = Game.market.getAllOrders({ type: ORDER_BUY, resourceType: res }) || [];
-            for (const order of orders) {
+            for (const order of this.buyOrders(res)) {
                 if (!order.roomName || Game.market.orders[order.id]) continue;
+                if (exportingEnergy && order.price < Math.max(energyFloor, bestEnergy?.effective || 0))
+                    continue;
                 const n = affordable(
                     Math.min(surplus, available(order) - (this.sold.get(order.id) || 0), 5000),
-                    res === RESOURCE_ENERGY ? Math.min(energy, surplus) : energy,
+                    exportingEnergy ? Math.min(energy, industry.energyExport.available) : energy,
                     res,
                     ctx.room.name,
                     order.roomName
                 );
                 if (n <= 0) continue;
-                const net =
-                    order.price -
-                    (ctx.policy.energyPrice *
-                        Game.market.calcTransactionCost(n, ctx.room.name, order.roomName)) /
-                        n;
-                if (net > 0 && (!best || net * n > best.proceeds))
-                    best = { id: order.id, res, n, proceeds: net * n };
+                const fee = Game.market.calcTransactionCost(n, ctx.room.name, order.roomName);
+                const net = order.price - ctx.policy.energyPrice * fee / n;
+                const effective = exportingEnergy ? order.price * n / (n + fee) : net;
+                if (net <= 0 || (exportingEnergy && effective < energyFloor)) continue;
+                const quote = { id: order.id, res, n, fee, proceeds: net * n, effective };
+                if (exportingEnergy) {
+                    if (!bestEnergy || effective > bestEnergy.effective ||
+                        (effective === bestEnergy.effective && n > bestEnergy.n)) bestEnergy = quote;
+                } else if (!best || quote.proceeds > best.proceeds) best = quote;
             }
         }
+        if (bestEnergy && (!best || bestEnergy.proceeds > best.proceeds)) best = bestEnergy;
         if (best) {
             const code = Game.market.deal(best.id, best.n, ctx.room.name);
             ctx.summary.terminal = { action: 'sell', ...best, code };
@@ -487,15 +507,15 @@ export class Production {
             0,
             Math.min(
                 amount(ctx.room.terminal),
-                ctx.energy - ctx.policy.reserveEnergy - (industry.protected.energy || 0)
+                ctx.energy - ctx.policy.reserveEnergy - (industry.protected.energy || 0) -
+                    industry.energyExport.upgradeHold - industry.energyExport.constructionHold
             )
         );
     }
     saleStock(ctx, industry, res) {
-        const reserve =
+        const reserve = res === RESOURCE_ENERGY ? industry.energyExport.floor :
             ctx.policy.saleReserve +
             (industry.protected[res] || 0) +
-            (res === RESOURCE_ENERGY ? ctx.policy.reserveEnergy : 0) +
             ([ctx.policy.reaction, ctx.policy.commodity].includes(res) ? ctx.policy.stockTarget : 0);
         const stored = ctx.stock.reduce((n, s) => n + amount(s, res), 0);
         return {

@@ -81,8 +81,16 @@ export function roadNetwork(ctx, origin) {
         src
     }));
     targets.push({ kind: 'controller', obj: room.controller });
-    if (ctx.byType('extractor').length)
-        for (const obj of ctx.minerals) targets.push({ kind: 'mineral', obj });
+    if (ctx.byType('extractor').length) {
+        const station = ctx.mineralStation;
+        for (const mineral of ctx.minerals) {
+            const assigned = station?.mineral === mineral;
+            if (assigned && !station.pos) continue;
+            const stand = assigned && station.pos;
+            const obj = stand ? { id: mineral.id, pos: new RoomPosition(stand.x, stand.y, room.name) } : mineral;
+            targets.push({ kind: 'mineral', obj });
+        }
+    }
     for (const obj of ctx.owned)
         if (['spawn', 'tower', 'terminal', 'factory', 'lab'].includes(obj.structureType))
             targets.push({ kind: obj.structureType, obj });

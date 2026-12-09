@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { reset, room, structure, creep } from './world.mjs';
+import { reset, room, structure, creep, Position } from './world.mjs';
 import { RoomEconomy } from '../room.js';
 import { auditBlueprint } from '../blueprint.js';
 import { BuildingLifecycle, lifecycleCommand } from '../building-lifecycle.js';
@@ -136,4 +136,59 @@ race.r.objects[FIND_MY_CONSTRUCTION_SITES] = [];
 structure(race.r, 'extension', {}, site.pos.x, site.pos.y);
 assert.equal(race.tick().last.outcome, 'unconfirmed', 'completion raced cancellation');
 assert.equal(race.memory.lifecycle.excluded.length, 0);
+
+const trim = scenario('link', 6);
+trim.r.storage.store.energy = 50000;
+const source = trim.r.find(FIND_SOURCES)[0];
+source.energyCapacity = 3000;
+trim.obj.pos = new Position(21, 20, trim.r.name);
+const spareSender = structure(trim.r, 'link', {}, 21, 21);
+const kept = structure(trim.r, 'link', {}, 20, 21);
+const receiver = structure(trim.r, 'link', {}, 23, 24);
+trim.memory.layout.cells = [kept, receiver].map((o) => ({ type: 'link', x: o.pos.x, y: o.pos.y }));
+let secondRemoved = 0;
+spareSender.destroy = () => {
+    secondRemoved++;
+    trim.r.objects[FIND_STRUCTURES] = trim.r.find(FIND_STRUCTURES).filter((o) => o !== spareSender);
+    return OK;
+};
+function trimTick({ previousStart, currentSent = {} } = {}) {
+    Game.time++;
+    const ctx = trim.ctx();
+    trim.memory.lastLinkStorage = Game.time;
+    const start = previousStart ?? Game.time - 301;
+    ctx.flow.state.lastWindow = { start, end: start + 300,
+        links: { hub: receiver.id, sent: { [source.id]: 2800 }, received: 2716, stored: 2716,
+            sentByLink: { [kept.id]: 2800 } } };
+    ctx.flow.state.window.links = { sentByLink: currentSent };
+    new BuildingLifecycle(ctx).run({ placed: 0 });
+    return trim.memory.lifecycle;
+}
+assert.equal(strategy.set('linkLifecycle', 'trim', trim.r.name).values.linkLifecycle, 'trim');
+assert.throws(() => strategy.set('towerLifecycle', 'trim', trim.r.name));
+trim.policy.linkLifecycle = 'observe';
+assert.equal(trimTick().job, undefined);
+trim.policy.linkLifecycle = 'remove';
+assert.equal(trimTick().job, undefined, 'the manual remove mode still needs a specific order');
+trim.policy.linkLifecycle = 'trim';
+trim.obj.store.energy = 165;
+assert.equal(trimTick({ currentSent: { [trim.obj.id]: 200, [spareSender.id]: 200 } }).job, undefined);
+assert.equal(trimTick().job.phase, 'drain');
+assert.equal(trim.destroyed(), 0);
+const revived = trimTick({ currentSent: { [trim.obj.id]: 100 } });
+assert.equal(revived.last.outcome, 'obsolete', 'a Link that resumes sending is kept');
+assert.equal(revived.job, undefined);
+assert.equal(trim.destroyed(), 0);
+trim.obj.store.energy = 0;
+assert.equal(trimTick().job.phase, 'verify');
+assert.equal(trim.destroyed(), 1);
+const firstTrim = trimTick().lastLinkTrim;
+assert.equal(firstTrim, Game.time);
+assert.equal(trimTick().job, undefined, 'the second trim waits for a full post-removal delivery window');
+assert.equal(secondRemoved, 0);
+Game.time = firstTrim + 301;
+assert.equal(trimTick({ previousStart: firstTrim }).job.phase, 'verify');
+assert.equal(secondRemoved, 1);
+assert.equal(trimTick({ previousStart: firstTrim }).last.outcome, 'completed');
+assert.ok(trim.r.find(FIND_STRUCTURES).includes(kept) && trim.r.find(FIND_STRUCTURES).includes(receiver));
 console.log('PASS lifecycle migration, quota, cargo, permissions, protected assets and settlement');

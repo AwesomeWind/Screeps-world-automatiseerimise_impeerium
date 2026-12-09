@@ -19,6 +19,7 @@ export const lifecycleDefaults = Object.fromEntries(
 export function checkLifecycleMode(key, value) {
     if (!Object.prototype.hasOwnProperty.call(lifecycleDefaults, key)) return;
     const type = key.slice(0, -'Lifecycle'.length);
+    if (type === 'link' && value === 'trim') return;
     if (!['disabled', 'observe', ...lifecycleActions[type]].includes(value))
         throw Error('Invalid lifecycle operation for ' + type);
 }
@@ -29,7 +30,10 @@ export const matches = (cell, type, pos) => cell.type === type && same(cell, pos
 export const count = (ctx, type) =>
     ctx.structures.filter((o) => o.structureType === type && (o.my || type === 'container')).length;
 
+export const isLinkTrim = (job) => job?.type === 'link' && job.action === 'remove' && job.reason === 'redundant_source_link';
+
 export function authorized(policy, job) {
+    if (isLinkTrim(job)) return policy.linkLifecycle === 'trim';
     return (
         policy[(job.action === 'cancel' ? 'site' : job.type) + 'Lifecycle'] === job.action &&
         (job.approved === job.id ||
@@ -58,8 +62,11 @@ export function protectedSource(ctx, obj, job) {
     if (type === 'extension' && count(ctx, type) < 2) return 'last_extension';
     if (
         type === 'rampart' &&
-        ctx.structures.some(
-            (o) => o !== obj && !['road', 'container'].includes(o.structureType) && same(o.pos, obj.pos)
+        (
+            ctx.memory.layout?.perimeterRamparts?.includes(obj.id) ||
+            ctx.structures.some(
+                (o) => o !== obj && !['road', 'container'].includes(o.structureType) && same(o.pos, obj.pos)
+            )
         )
     )
         return 'active_cover';
@@ -82,8 +89,17 @@ export function protectedSource(ctx, obj, job) {
         return 'last_depot';
     if (type === 'lab' && (ctx.memory.labBatch || Object.keys(Memory.colony?.boosts || {}).length))
         return 'production_busy';
-    if (type === 'link' && ctx.links?.hub?.id === obj.id) return 'active_link';
-    if (type === 'link' && ctx.sources.some((s) => s.pos.getRangeTo(obj) <= 2 && ctx.links?.proven(s)))
-        return 'active_link';
+    if (type === 'link') {
+        const links = ctx.links;
+        if (
+            links?.hub?.id === obj.id || links?.controller?.id === obj.id ||
+            (links?.senders?.has(obj.id) && ctx.memory.layout?.cells.some((p) => matches(p, type, obj.pos)))
+        ) return 'active_link';
+        if (ctx.sources.some((s) =>
+            s.pos.getRangeTo(obj) <= 2 &&
+            (links?.senders?.get(obj.id) === s.id || links?.proven(s)) &&
+            !links?.provenReplacement?.(obj, s)
+        )) return 'active_link';
+    }
     return null;
 }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { reset, room, structure, creep } from './world.mjs';
+import { reset, room, structure, creep, Position } from './world.mjs';
 import { loop } from '../main.js';
 reset();
 const home = room('W1N1', 8),
@@ -234,3 +234,107 @@ assert.equal(
     operations().filter((o) => o.home === base.name && o.kind === 'colony' && o.status === 'active').length,
     0
 );
+
+reset();
+const guardHome = room('W49N41', 8);
+const guardOutpost = room('W48N41', 0, false);
+guardHome.energyAvailable = guardHome.energyCapacityAvailable = 1000;
+const guardSpawn = structure(guardHome, 'spawn');
+structure(guardHome, 'storage', { energy: 50000 });
+creep(guardHome, 'guard-test-worker', [WORK, CARRY, MOVE]);
+creep(guardHome, 'guard-test-hauler', [CARRY, MOVE]);
+Game.map.describeExits = (name) => name === guardHome.name ? { 3: guardOutpost.name } : { 7: guardHome.name };
+loop();
+Colony.set('remoteLimit', 1, guardHome.name);
+Colony.set('remoteGuardTarget', guardOutpost.name, guardHome.name);
+assert.throws(() => Colony.set('remoteGuardTarget', 'overside', guardHome.name));
+Game.time += 30;
+loop();
+const guardedMine = operations().find((o) => o.kind === 'remote' && o.target === guardOutpost.name);
+assert.equal(guardedMine.status, 'active');
+const workingProspector = creep(guardOutpost, 'guard-test-prospector', [WORK, MOVE], {
+    colony: { role: 'prospector', home: guardHome.name, operation: guardedMine.id, source: guardOutpost.find(FIND_SOURCES)[0].id }
+});
+const workingCourier = creep(guardOutpost, 'guard-test-courier', [CARRY, MOVE], {
+    colony: { role: 'courier', home: guardHome.name, operation: guardedMine.id }
+});
+workingCourier.store.energy = 30;
+const intruder = { id: 'guard-test-intruder', pos: workingProspector.pos,
+    body: [{ type: MOVE, hits: 100 }], hits: 100, hitsMax: 100 };
+guardOutpost.objects[FIND_HOSTILE_CREEPS] = [intruder];
+Game.time++;
+loop();
+const protection = operations().find((o) => o.kind === 'remote_guard');
+assert.ok(protection, 'configured remote records a separate protection operation');
+assert.equal(protection.reason, 'unarmed_intruder');
+assert.equal(guardedMine.status, 'paused');
+assert.equal(workingProspector.move.target.roomName, guardHome.name);
+assert.equal(workingCourier.move.target.roomName, guardHome.name);
+
+intruder.body.push({ type: ATTACK, hits: 100 });
+Game.time++;
+loop();
+assert.equal(protection.status, 'active');
+assert.equal(guardSpawn.request.memory.colony.operation, protection.id);
+assert.ok(guardSpawn.request.body.includes(RANGED_ATTACK));
+assert.ok(guardSpawn.request.body.filter((p) => p === MOVE).length >= guardSpawn.request.body.length / 2,
+    'the remote guard can kite an unboosted melee opponent on plain terrain');
+assert.equal(Colony.policy(guardHome.name).values.raidLimit, 0);
+const protector = creep(guardOutpost, 'guard-test-protector', [RANGED_ATTACK, RANGED_ATTACK, RANGED_ATTACK, MOVE, MOVE, MOVE], {
+    colony: { role: 'guard', home: guardHome.name, operation: protection.id }
+});
+protector.pos.x += 3;
+Game.time++;
+loop();
+assert.deepEqual(protector.intent.args, [intruder]);
+assert.equal(protector.intent.action, 'rangedAttack');
+
+intruder.body.find((p) => p.type === ATTACK).hits = 0;
+protector.intent = undefined;
+Game.time++;
+loop();
+assert.equal(protection.reason, 'finishing_engagement');
+assert.equal(protector.intent?.args[0], intruder,
+    'a hit already committed against this intruder remains actionable after its weapon is disabled');
+intruder.body.find((p) => p.type === ATTACK).hits = 100;
+Game.time++;
+loop();
+
+protector.room = guardHome;
+protector.pos = guardSpawn.pos;
+delete Game.rooms[guardOutpost.name];
+Game.time += 55;
+loop();
+assert.equal(protection.status, 'active', 'a committed guard can finish the trip after the miners lose vision');
+assert.equal(protector.move.target.roomName, guardOutpost.name);
+assert.equal(guardedMine.status, 'paused');
+Game.rooms[guardOutpost.name] = guardOutpost;
+protector.room = guardOutpost;
+protector.pos = workingProspector.pos;
+
+guardOutpost.objects[FIND_HOSTILE_CREEPS].push({ ...intruder, id: 'second-armed-intruder' });
+protector.intent = undefined;
+Game.time++;
+loop();
+assert.equal(protection.reason, 'threat_exceeds_guard');
+assert.equal(protection.status, 'paused');
+assert.equal(protector.intent, undefined);
+assert.equal(protector.move.target.roomName, guardHome.name);
+protector.room = guardHome;
+protector.pos = new Position(49, 25, guardHome.name);
+protector.move = undefined;
+Game.time++;
+loop();
+assert.equal(protector.move?.target.roomName, guardHome.name, 'a recalled guard clears the home exit');
+delete Game.rooms[guardOutpost.name];
+Game.time += 55;
+loop();
+assert.equal(guardedMine.status, 'paused', 'stale hostile intel keeps miners at home');
+assert.equal(protection.reason, 'intel_expired');
+Game.rooms[guardOutpost.name] = guardOutpost;
+guardOutpost.objects[FIND_HOSTILE_CREEPS] = [];
+Game.time++;
+loop();
+assert.equal(guardedMine.status, 'active');
+assert.equal(protection.status, 'complete');
+console.log('PASS assigned outpost retreat, threat-sized guard dispatch, overload hold and safe reopening');

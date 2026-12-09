@@ -1,6 +1,8 @@
 import { act, amount, free, nearest, approachable } from './logistics.js';
 import { canServe } from './population.js';
 import { portalRules, expansionPriority } from './expansion.js';
+import { confirmRemotePickup, externalWindow } from './remote-ledger.js';
+import { engageThreat, guardRequirement, remoteThreat } from './remote-guard.js';
 
 const objectives = (room) =>
     room.find(FIND_HOSTILE_STRUCTURES).filter((s) => s.hits > 0 && s.structureType !== STRUCTURE_CONTROLLER);
@@ -26,11 +28,14 @@ export class Expeditions {
         for (const ctx of contexts)
             for (const name of Object.values(Game.map.describeExits(ctx.room.name) || {}))
                 this.names.add(name);
+        const guardTargets = new Set(contexts.map((c) => c.policy.remoteGuardTarget).filter(Boolean));
+        this.guardContacts = new Map();
         for (const name of this.names) {
             const room = Game.rooms[name];
             if (!room) continue;
             const old = state.intel[name] || {};
             const enemies = room.find(FIND_HOSTILE_CREEPS);
+            if (guardTargets.has(name)) this.guardContacts.set(name, enemies);
             state.intel[name] = {
                 seen: Game.time,
                 owner: room.controller?.owner?.username || null,
@@ -43,7 +48,8 @@ export class Expeditions {
                 objectives:
                     enemies.length +
                     (room.controller?.owner && !room.controller.my ? objectives(room).length : 0),
-                dangerUntil: enemies.length ? Game.time + 50 : old.dangerUntil || 0
+                dangerUntil: enemies.length ? Game.time + 50 : old.dangerUntil || 0,
+                ...(guardTargets.has(name) && enemies.length ? { threat: remoteThreat(enemies) } : {})
             };
         }
     }
@@ -226,6 +232,7 @@ export class Expeditions {
             choose('scout', unseen, 1, 'refresh_intel');
         }
         for (const op of local()) {
+            if (op.kind === 'remote_guard') continue;
             if (!selected.has(op.id)) {
                 if (
                     op.kind === 'colony' &&
@@ -256,7 +263,11 @@ export class Expeditions {
                 continue;
             }
             const need = (role, n, p, reason, options) =>
-                ctx.population.need(role, n, p, reason, { operation: op.id, ...options });
+                ctx.population.need(role, n, p, reason, {
+                    operation: op.id,
+                    ...(op.kind === 'remote' ? { remoteRoom: op.target } : {}),
+                    ...options
+                });
             if (op.kind === 'colony' && this.owned.has(op.target)) {
                 const frontier = this.contexts.find((c) => c.room.name === op.target);
                 const support = frontier.summary.bootstrap;
@@ -302,17 +313,88 @@ export class Expeditions {
                     need('reserver', 1, 38, 'reserve_remote');
             }
         }
-        ctx.summary.operations = local().map(({ kind, target, status, reason }) => ({
+        this.planRemoteGuard(ctx, neighbors, username, local());
+        ctx.summary.operations = local().map(({ kind, target, status, reason, threat }) => ({
             kind,
             target,
             status,
-            reason
+            reason,
+            ...(kind === 'remote_guard' && threat ? { threat } : {})
         }));
+    }
+    planRemoteGuard(ctx, neighbors, username, local) {
+        const { operations, intel } = this.state;
+        const home = ctx.room.name, target = ctx.policy.remoteGuardTarget;
+        const id = [home, 'remote_guard', target].join('/');
+        for (const op of local)
+            if (op.kind === 'remote_guard' && op.id !== id) mark(op, 'paused', 'guard_target_changed');
+
+        let op = operations[id];
+        const observed = intel[target];
+        const mine = operations[[home, 'remote', target].join('/')];
+        if (!target || !ctx.policy.remoteLimit || !neighbors.includes(target) || !mine ||
+            !observed?.controller || observed.owner || (observed.reservation && observed.reservation !== username)) {
+            if (op) mark(op, 'paused', 'outpost_unavailable');
+            return;
+        }
+        if (!observed.unsafe) {
+            if (op) {
+                delete op.engagedTarget;
+                mark(op, 'complete', 'target_clear');
+            }
+            return;
+        }
+        op ||= (operations[id] = { id, home, target, kind: 'remote_guard', created: Game.time });
+        if (observed.dangerUntil <= Game.time) {
+            const committed = ctx.members.some((c) => c.memory.colony.operation === id) ||
+                (ctx.memory.pending || []).some((p) => p.operation === id && p.until >= Game.time);
+            // The mine has already recalled its observers. Let an accepted guard
+            // finish crossing the adjacent rooms and classify the fresh sighting there.
+            if (op.status === 'active' && committed && op.respondUntil > Game.time && !ctx.hostiles.length) return;
+            return mark(op, 'paused', 'intel_expired');
+        }
+        op.threat = observed.threat || null;
+        if (ctx.hostiles.length || !ctx.spawns.length) return mark(op, 'paused', 'home_defense');
+        if (!op.threat?.armed) {
+            const finishing = op.status === 'active' && op.engagedTarget &&
+                this.guardContacts.get(target)?.some((enemy) => enemy.id === op.engagedTarget);
+            return finishing ? mark(op, 'active', 'finishing_engagement') : mark(op, 'paused', 'unarmed_intruder');
+        }
+        const minRanged = guardRequirement(ctx.room, op.threat);
+        if (!minRanged) return mark(op, 'paused', 'threat_exceeds_guard');
+        op.minRanged = minRanged;
+        op.respondUntil = observed.seen + 150;
+        mark(op, 'active', 'outpost_defense');
+        ctx.population.need('guard', 1, 94, 'outpost_defense', {
+            operation: id, bodyProfile: 'remote_guard', minRanged, remoteRoom: target
+        });
     }
     run(creep, ctx) {
         const m = creep.memory.colony,
             op = this.state.operations[m.operation];
         const atHome = creep.room.name === ctx.room.name;
+        if (op?.kind === 'remote_guard') {
+            const ready = creep.getActiveBodyparts(MOVE) && creep.getActiveBodyparts(RANGED_ATTACK) >= op.minRanged &&
+                (!creep.hitsMax || creep.hits * 2 >= creep.hitsMax);
+            if (op.status !== 'active' || !ready) return this.runOperation(creep, ctx, null, atHome);
+            if (creep.room.name !== op.target) return travel(creep, op.target);
+            const target = engageThreat(ctx, creep, this.guardContacts.get(op.target) || [], op.engagedTarget);
+            if (target) op.engagedTarget = target;
+            return;
+        }
+        if (op?.kind !== 'remote') return this.runOperation(creep, ctx, op, atHome);
+        confirmRemotePickup(creep);
+        if (op.status !== 'active' && atHome && !m.remoteCargo)
+            return this.runOperation(creep, ctx, op, atHome);
+        const window = externalWindow(ctx.flow.state.window, op.target);
+        const before = Game.cpu.getUsed();
+        const result = this.runOperation(creep, ctx, op, atHome);
+        window.cpu += Game.cpu.getUsed() - before;
+        window.creepTicks++;
+        return result;
+    }
+    runOperation(creep, ctx, op, atHome) {
+        const m = creep.memory.colony;
         if (
             op?.kind === 'colony' &&
             m.role === 'pioneer' &&
@@ -352,7 +434,7 @@ export class Expeditions {
                 return ctx.recalledTransport(creep);
             if (m.role === 'pioneer' || m.role === 'prospector') return ctx.worker(creep);
             if (amount(creep)) return ctx.hauler(creep);
-            if (m.role === 'raider') return ctx.guard(creep, nearest(creep, ctx.hostiles));
+            if (m.role === 'raider' || m.role === 'guard') return ctx.guard(creep, nearest(creep, ctx.hostiles));
             ctx.clearStockAccess(creep);
             return;
         }
@@ -413,8 +495,15 @@ export class Expeditions {
                                     ctx.freight.supply(s, RESOURCE_ENERGY) > 0
                             )
                     );
-                if (from) ctx.freight.collect(creep, from, RESOURCE_ENERGY);
-                else if (amount(creep)) m.returning = true;
+                if (from) {
+                    if (
+                        ctx.freight.collect(creep, from, RESOURCE_ENERGY) &&
+                        m.task.result === OK &&
+                        op.kind === 'remote'
+                    ) {
+                        m.remotePickup = { origin: op.target, tick: Game.time, before: amount(creep) };
+                    }
+                } else if (amount(creep)) m.returning = true;
                 else {
                     const source = nearest(creep, room.find(FIND_SOURCES));
                     if (source && creep.pos.getRangeTo(source) > 3)

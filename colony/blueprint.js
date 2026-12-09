@@ -39,14 +39,16 @@ const passable = (t) => ['road', 'container', 'rampart', 'extractor'].includes(t
 
 // Distances start at the walkable exits of the primary (built or planned) spawn.
 // Treat every planned blocking building as completed; temporary creep traffic is excluded.
-function obstacles(ctx, cells) {
+function obstacles(ctx, cells, tunnels) {
     const terrain = ctx.room.getTerrain(),
         raw = terrain.getRawBuffer?.();
     const dist = new Int16Array(2500).fill(-1);
     for (let y = 0; y < 50; y++)
         for (let x = 0; x < 50; x++) {
             const t = raw ? raw[index(x, y)] : terrain.get(x, y);
-            if (x === 0 || x === 49 || y === 0 || y === 49 || t & TERRAIN_MASK_WALL) dist[index(x, y)] = -2;
+            const i = index(x, y);
+            if (x === 0 || x === 49 || y === 0 || y === 49 || ((t & TERRAIN_MASK_WALL) && !tunnels?.has(i)))
+                dist[i] = -2;
         }
     for (const c of cells) if (!passable(c.type)) dist[index(c.x, c.y)] = -2;
     for (const o of [...ctx.structures, ...ctx.sites]) {
@@ -73,7 +75,9 @@ function access(grid, origin, extra = []) {
                 }
             }
     };
-    if (origin) expand(origin.x, origin.y, 0);
+    for (const start of Array.isArray(origin) ? origin : [origin]) {
+        if (start) expand(start.x, start.y, 0);
+    }
     while (head < tail) {
         const k = queue[head++];
         expand(k % 50, Math.floor(k / 50), dist[k] + 1);
@@ -98,6 +102,100 @@ function stepsTo(dist, p, range) {
         }
     return Number.isFinite(steps) ? steps : null;
 }
+
+export function rampartBuildAccess(ctx, cells, tunnels) {
+    const origins = ctx.spawns?.map((s) => s.pos);
+    const dist = access(obstacles(ctx, cells, tunnels), origins?.length ? origins : cells.find((c) => c.type === 'spawn'));
+    return (i) => stepsTo(dist, { x: i % 50, y: Math.floor(i / 50) }, 3) !== null;
+}
+// The miner occupies the stand permanently. Score the route to a neighboring
+// loading tile using road, plain and swamp movement costs.
+function freightCost(reached, weights, depot, stand) {
+    const source = index(depot.x, depot.y);
+    const best = new Int32Array(2500).fill(-1);
+    const pending = [[source]];
+    best[source] = 0;
+    for (let cost = 0; cost < pending.length; cost++) {
+        for (const i of pending[cost] || []) {
+            if (best[i] !== cost) continue;
+            const x = i % 50, y = Math.floor(i / 50);
+            if (i !== source && Math.max(Math.abs(stand.x - x), Math.abs(stand.y - y)) === 1) return cost;
+            for (let yy = Math.max(1, y - 1); yy <= Math.min(48, y + 1); yy++) {
+                for (let xx = Math.max(1, x - 1); xx <= Math.min(48, x + 1); xx++) {
+                    const next = index(xx, yy);
+                    if (reached[next] < 0) continue;
+                    const nextCost = cost + weights[next];
+                    if (best[next] >= 0 && best[next] <= nextCost) continue;
+                    best[next] = nextCost;
+                    (pending[nextCost] ||= []).push(next);
+                }
+            }
+        }
+    }
+    return Infinity;
+}
+
+export function chooseMineralStand(ctx, cells, mineral, previous, origin) {
+    if (!origin) return null;
+    const pos = mineral.pos;
+    const terrain = ctx.room.getTerrain();
+    const at = (o) => index(o.pos.x, o.pos.y);
+    const paved = new Set(ctx.structures.filter((o) => o.structureType === 'road').map(at));
+    const grid = obstacles(ctx, cells, paved);
+    const home = access(grid, origin);
+    const depots = ctx.stock.length ? ctx.stock.map((s) => s.pos) :
+        [cells.find((c) => c.type === 'storage') || cells.find((c) => c.type === 'terminal') || origin];
+    const critical = [{ pos: ctx.room.controller.pos, range: 3 },
+        ...ctx.sources.map((s) => ({ pos: s.pos, range: 1 })),
+        ...depots.map((p) => ({ pos: p, range: 1 }))
+    ].filter((target) => stepsTo(home, target.pos, target.range) !== null);
+    const built = new Set(ctx.bins.map(at));
+    const building = new Set(ctx.sites.filter((s) => s.structureType === 'container').map(at));
+    const unsuitable = new Set([
+        ...ctx.structures.filter((o) => (o.structureType === 'container' && !built.has(at(o))) ||
+            (o.structureType === 'rampart' && !o.my)).map(at),
+        ...(ctx.memory.lifecycle?.excluded || []).filter((p) => p.type === 'container').map((p) => index(p.x, p.y))
+    ]);
+    function evaluate(stand) {
+        const { x, y } = stand;
+        if (!Number.isInteger(x) || !Number.isInteger(y) || x <= 0 || y <= 0 || x >= 49 || y >= 49 ||
+            near(stand, pos) !== 1 || home[index(x, y)] < 0 || unsuitable.has(index(x, y)) ||
+            (terrain.get(x, y) & TERRAIN_MASK_WALL) || ctx.sources.some((s) => near(stand, s.pos) <= 1)) return null;
+        const reached = access(grid, origin, [stand]);
+        if (stepsTo(reached, stand, 1) === null ||
+            critical.some((target) => stepsTo(reached, target.pos, target.range) === null)) return null;
+        const depot = depots.find((p) => stepsTo(reached, p, 1) !== null);
+        return depot && { reached, depot };
+    }
+
+    if (previous && evaluate(previous)) return previous;
+    const weights = new Uint8Array(2500);
+    const raw = terrain.getRawBuffer?.();
+    for (let i = 0; i < weights.length; i++) {
+        if (grid[i] === -2) continue;
+        const ground = raw ? raw[i] : terrain.get(i % 50, Math.floor(i / 50));
+        weights[i] = paved.has(i) ? 1 : (ground & TERRAIN_MASK_SWAMP) ? 10 : 2;
+    }
+
+    let best, bestReuse = -1, bestCost = Infinity;
+    for (let y = pos.y - 1; y <= pos.y + 1; y++) {
+        for (let x = pos.x - 1; x <= pos.x + 1; x++) {
+            const stand = { x, y };
+            const i = index(x, y);
+            const reuse = built.has(i) ? 2 : building.has(i) ? 1 : 0;
+            if (reuse < bestReuse) continue;
+            const eligible = evaluate(stand);
+            if (!eligible) continue;
+            const cost = freightCost(eligible.reached, weights, eligible.depot, stand);
+            if (!Number.isFinite(cost) || (reuse === bestReuse && cost >= bestCost)) continue;
+            best = stand;
+            bestReuse = reuse;
+            bestCost = cost;
+        }
+    }
+    return best || null;
+}
+
 function locations(ctx, cells, type) {
     const coords = new Map();
     for (const c of cells) if (c.type === type) coords.set(index(c.x, c.y), c);

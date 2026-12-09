@@ -111,10 +111,18 @@ Colony.priceRule('OH', { manual: 14 });
 assert.equal(book('OH').costStatus, 'unknown');
 assert.equal(book('OH').verdict, 'wait');
 Colony.priceRule('OH', null);
+Memory.colony.rooms[home.name].energyFlow.lastWindow = {
+    start: Game.time - 300,
+    end: Game.time,
+    external: { W1N2: { warehouse: 420, localUse: 40, spawnEnergy: 300, cpu: 1, creepTicks: 150 } }
+};
 const battery = book('battery', 25);
 assert.equal(battery.ingredients[0].required, 600);
+assert.equal(battery.ingredients[0].warehouse, 92000);
+assert.equal(battery.ingredients[0].external.routes.W1N2.warehouse, 420);
 assert.equal(battery.floor.source, 'ingredients');
 assert.equal(battery.floor.total, 298.5);
+assert.equal(battery.directMargin, battery.quote.net - 298.5);
 assert.equal(battery.reason, 'inventory_reserved');
 books.Z = [[13, 10]];
 Game.time++;

@@ -1,4 +1,5 @@
 import BodyBuilder, { pioneerBuilderParts } from '../src/core/BodyBuilder.js';
+import { externalWindow } from './remote-ledger.js';
 
 const profiles = {
     worker: 'mobile_builder',
@@ -14,7 +15,9 @@ const profiles = {
     claimer: 'reserver',
     guard: 'melee_defender',
     raider: 'melee_defender',
-    driller: 'link_miner'
+    driller: 'link_miner',
+    mineralMiner: 'mineral_miner',
+    mineralHauler: 'hauler'
 };
 
 function inferRole(creep) {
@@ -37,9 +40,12 @@ export function canServe(creep, role) {
         case 'prospector':
         case 'driller':
             return has(WORK);
+        case 'mineralMiner':
+            return has(WORK) && !has(CARRY);
         case 'hauler':
         case 'distributor':
         case 'courier':
+        case 'mineralHauler':
             return has(CARRY);
         case 'guard':
         case 'raider':
@@ -90,6 +96,8 @@ export class Population {
                 m.role === role &&
                 m.operation === details.operation &&
                 (!details.source || m.source === details.source) &&
+                (!details.minRanged || (c.getActiveBodyparts(RANGED_ATTACK) >= details.minRanged &&
+                    (!c.hitsMax || c.hits * 2 >= c.hitsMax))) &&
                 (c.spawning ||
                     (canServe(c, role) &&
                         (!details.minWork || c.getActiveBodyparts(WORK) >= details.minWork) &&
@@ -102,7 +110,8 @@ export class Population {
                 p.until >= Game.time &&
                 p.role === role &&
                 p.operation === details.operation &&
-                (!details.source || p.source === details.source)
+                (!details.source || p.source === details.source) &&
+                (!details.minRanged || p.minRanged >= details.minRanged)
         ).length;
         const queued = this.queue.filter(
             (r) => r.role === role && r.operation === details.operation && r.source === details.source
@@ -115,7 +124,14 @@ export class Population {
         const { room, summary, memory } = this.ctx;
         const spawns = this.ctx.spawns.filter((s) => !s.spawning);
         let budget = room.energyAvailable;
-        memory.pending = (memory.pending || []).filter((p) => !Game.creeps[p.name] && p.until >= Game.time);
+        memory.pending = (memory.pending || []).filter((p) => {
+            if (!Game.creeps[p.name]) return p.until >= Game.time;
+            if (p.remoteSpawn) {
+                const { origin, energy } = p.remoteSpawn;
+                externalWindow(this.ctx.flow.state.window, origin).spawnEnergy += energy;
+            }
+            return false;
+        });
         if (!this.ctx.spawns.length) {
             summary.spawn = { state: 'no_spawn' };
             return;
@@ -165,11 +181,12 @@ export class Population {
             if (
                 !kit.body.length ||
                 kit.cost > budget ||
-                (req.minWork && kit.capacity.workParts < req.minWork)
+                (req.minWork && kit.capacity.workParts < req.minWork) ||
+                (req.minRanged && kit.body.filter((p) => p === RANGED_ATTACK).length < req.minRanged)
             )
                 break;
             const name = [req.role, spawn.id, Game.time].join('-');
-            const { priority, reason, bodyProfile, workTarget, minWork, ...assignment } = req;
+            const { priority, reason, bodyProfile, workTarget, minWork, minRanged, remoteRoom, ...assignment } = req;
             const code = spawn.spawnCreep(kit.body, name, { memory: { colony: assignment } });
             summary.spawn = {
                 role: req.role,
@@ -182,7 +199,13 @@ export class Population {
             if (code === OK) {
                 if (profile === 'hub_worker') this.spawnedSpecialist = true;
                 budget -= kit.cost;
-                memory.pending.push({ ...assignment, name, until: Game.time + kit.body.length * 3 + 1 });
+                memory.pending.push({
+                    ...assignment,
+                    name,
+                    until: Game.time + kit.body.length * 3 + 1,
+                    ...(minRanged ? { minRanged } : {}),
+                    ...(remoteRoom ? { remoteSpawn: { origin: remoteRoom, energy: kit.cost } } : {})
+                });
             }
         }
     }

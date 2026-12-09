@@ -2,7 +2,10 @@ import { BuildingLifecycle } from './building-lifecycle.js';
 import { roadMode } from './road-removal.js';
 import { roadNetwork } from './road-network.js';
 import { labPads, auditBlueprint } from './blueprint.js';
-import { planEnergyLinks } from './links.js';
+import { LINK_PLAN_REVISION, planEnergyLinks } from './links.js';
+import { RAMPART_PLAN_REVISION, planRamparts } from './rampart-plan.js';
+import { planPerimeter } from './perimeter.js';
+import { perimeterSettings } from './policy.js';
 const tile = (x, y) => x * 50 + y;
 const distance = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
 
@@ -112,11 +115,11 @@ function design(ctx, occupied) {
     place('spawn', center.x, center.y);
     candidates.sort(byDistance(center));
     const near = (obj) => candidates.filter((p) => distance(p, obj.pos) === 1);
-    for (const s of [...sources, ...minerals]) {
+    for (const s of sources) {
         for (const p of near(s)) if (place('container', p.x, p.y)) break;
     }
     for (const m of minerals) cells.push({ type: 'extractor', x: m.pos.x, y: m.pos.y });
-    for (const obj of [...sources, room.controller, ...minerals]) {
+    for (const obj of [...sources, room.controller]) {
         const path = new RoomPosition(center.x, center.y, room.name).findPathTo(obj.pos, {
             range: 1,
             ignoreCreeps: true,
@@ -147,8 +150,6 @@ function design(ctx, occupied) {
         let left = count;
         for (const p of pads) if (place(type, p.x, p.y) && --left === 0) break;
     }
-    for (const c of cells.filter((c) => ['storage', 'spawn', 'tower', 'terminal'].includes(c.type)))
-        cells.push({ ...c, type: 'rampart' });
     return { cells, labAccess: labs.lanes };
 }
 
@@ -256,6 +257,12 @@ export function planCity(ctx) {
     const report = { tick: Game.time, placed: 0, conflicts: [], trafficRoads: 0 };
     const layout = memory.layout;
     const origin = ctx.spawns[0]?.pos || layout.cells.find((c) => c.type === 'spawn');
+    const defense = perimeterSettings(policy);
+    const lifecycleState = memory.lifecycle;
+    const defenseTopology = defense.mode === 'off' ? '' : [
+        (lifecycleState?.excluded || []).map((c) => c.type + tile(c.x, c.y)).sort().join(','),
+        Object.keys(lifecycleState?.retired || {}).sort().join(',')
+    ].join('/');
     const fixed = [...ctx.structures, ...ctx.sites]
         .map(
             (o) =>
@@ -272,9 +279,25 @@ export function planCity(ctx) {
         '|' +
         fixed +
         '|' +
-        (origin ? tile(origin.x, origin.y) : '-');
+        (origin ? tile(origin.x, origin.y) : '-') +
+        '|' + defenseTopology;
     const topology = signature();
-    if (!layout.audit || layout.topology !== topology || layout.linkLevel !== room.controller.level || !!layout.specialLinkPlan !== !!policy.specialists) {
+    const linkWindow = ctx.flow?.state?.lastWindow;
+    const linkUseWindow = linkWindow?.links?.sentByLink ? linkWindow.end : undefined;
+    // Existing duplicates are re-evaluated after a new observation window.
+    const reviewLinks = linkUseWindow !== undefined && layout.linkUseWindow !== linkUseWindow &&
+        [...(ctx.links?.routes?.values() || [])].some((route) => route.length > 1);
+    if (
+        !layout.audit ||
+        layout.topology !== topology ||
+        layout.linkPlanRevision !== LINK_PLAN_REVISION ||
+        layout.rampartPlanRevision !== RAMPART_PLAN_REVISION ||
+        layout.perimeterPlan?.policyKey !== defense.key ||
+        layout.mineralSiteKey !== (ctx.mineralStation?.planningKey() || '') ||
+        reviewLinks ||
+        layout.linkLevel !== room.controller.level ||
+        !!layout.specialLinkPlan !== !!policy.specialists
+    ) {
         const planned = layout.cells.filter((c) => c.type === 'lab');
         // Older generated layouts had either ten labs or none. Preserve custom partial plans.
         if (!fresh && origin && (planned.length === 0 || (layout.labAccess && planned.length < 10))) {
@@ -287,13 +310,21 @@ export function planCity(ctx) {
                     layout.cells.push({ type: 'lab', x: p.x, y: p.y });
             if (added.lanes.length) layout.labAccess = added.lanes;
         }
+        ctx.mineralStation?.planLayout(layout.cells, origin);
+        layout.mineralSiteKey = ctx.mineralStation?.planningKey() || '';
         planEnergyLinks(ctx, layout.cells, occupied);
+        planPerimeter(ctx, layout, defense);
+        planRamparts(ctx, layout);
+        layout.rampartPlanRevision = RAMPART_PLAN_REVISION;
+        layout.linkPlanRevision = LINK_PLAN_REVISION;
+        layout.linkUseWindow = linkUseWindow;
         layout.linkLevel = room.controller.level;
         layout.specialLinkPlan = !!policy.specialists;
         layout.audit = auditBlueprint(ctx, layout.cells, origin);
         layout.topology = signature();
     }
     report.blueprint = layout.audit;
+    report.perimeter = layout.perimeterPlan.summary;
     for (const [key, entry] of Object.entries(traffic)) {
         if (Game.time - entry.last > 300) delete traffic[key];
     }

@@ -326,7 +326,7 @@ export class RoomTasks {
                 amount(creep, job.resource)
             );
             if (n > 0 && ctx.flow.deliver(creep, target, n)) {
-                job.pending = { tick: Game.time, amount: n };
+                job.pending = { tick: Game.time, amount: n, to: creep.memory.colony.task.target };
                 return true;
             }
         }

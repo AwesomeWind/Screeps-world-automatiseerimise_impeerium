@@ -1,9 +1,9 @@
 import { fits } from './city.js';
 import { amount, approachable, nearest } from './logistics.js';
 import { reagents } from './industry.js';
+import { CORE_COVER_TYPES as core } from './rampart-plan.js';
 
 const tile = (x, y) => x * 50 + y;
-const core = new Set(['spawn', 'tower', 'storage', 'terminal']);
 const order = [
     'tower',
     'storage',
@@ -61,12 +61,18 @@ export class Construction {
         }
         return this.connected;
     }
-    coverDependency(pos) {
-        const { structures, memory } = this.ctx;
-        this.builtCore ||= new Set(
-            structures.filter((s) => s.my && core.has(s.structureType)).map((s) => tile(s.pos.x, s.pos.y))
+    coveredAsset(pos) {
+        const mineralStand = this.ctx.mineralStation?.container?.pos;
+        if (mineralStand?.x === pos.x && mineralStand?.y === pos.y) return 'container';
+        this.builtCore ||= new Map(
+            this.ctx.structures.filter((s) => s.my && core.has(s.structureType))
+                .map((s) => [tile(s.pos.x, s.pos.y), s.structureType])
         );
-        if (this.builtCore.has(tile(pos.x, pos.y))) return 'present';
+        return this.builtCore.get(tile(pos.x, pos.y));
+    }
+    coverDependency(pos) {
+        const { memory } = this.ctx;
+        if (this.coveredAsset(pos)) return 'present';
         // Legacy layouts may have been repaired since worker dispatch earlier in this tick.
         this.plannedCore ||= new Set(
             (memory.layout?.cells || []).filter((c) => core.has(c.type)).map((c) => tile(c.x, c.y))
@@ -115,6 +121,7 @@ export class Construction {
         const job = this.ctx.memory.lifecycle?.job;
         if (job?.to && job.type === type && job.to.x === pos.x && job.to.y === pos.y && !this.alert) return 3;
         const ctx = this.ctx;
+        let perimeterDelay = 0;
         if (type === 'spawn') return !ctx.spawns.length || (!this.young && !this.alert) ? 0 : 6;
         if (type === 'tower' && !ctx.byType('tower').length) return this.alert ? 1 : 6;
         if (
@@ -125,8 +132,12 @@ export class Construction {
         if (type === 'rampart' || type === 'constructedWall') {
             const dependency = type === 'rampart' ? this.coverDependency(pos) : 'perimeter';
             if (dependency === 'future') return Infinity;
-            if (this.alert) return dependency === 'present' ? 2 : 8;
+            const plan = ctx.memory.layout?.perimeterPlan;
+            if (type === 'rampart' && plan?.summary.coreMissing && plan.screens?.includes(pos.y * 50 + pos.x))
+                perimeterDelay = 0.5;
+            if (this.alert) return dependency === 'present' ? 2 : 8 + perimeterDelay;
             if (this.young && !this.controllerRoadReady()) return Infinity;
+            if (type === 'rampart' && this.coveredAsset(pos) === 'container') return 8;
         }
         if (
             type === 'container' &&
@@ -152,7 +163,17 @@ export class Construction {
             type = 'trafficRoad';
         if (!this.young && type === 'lab' && this.unlocksReaction(pos)) type = 'reactionLab';
         const index = order.indexOf(type);
-        return index < 0 ? 30 : 10 + index;
+        return index < 0 ? 30 : 10 + index + perimeterDelay;
+    }
+    skipRampartMaintenance(s) {
+        if (this.alert || this.ctx.policy.rampartMaintenance !== 'targeted') return false;
+        const list = this.ctx.memory.layout?.surplusRamparts;
+        if (!list?.length) return false;
+        if (this.surplusList !== list) {
+            this.surplusList = list;
+            this.surplusRamparts = new Set(list);
+        }
+        return this.surplusRamparts.has(s.id) && !this.coveredAsset(s.pos);
     }
     maintain(s) {
         return (
@@ -160,7 +181,7 @@ export class Construction {
             !this.young ||
             this.alert ||
             this.coverDependency(s.pos) !== 'future'
-        );
+        ) && (s.structureType !== 'rampart' || !this.skipRampartMaintenance(s));
     }
     assignedRoad(c) {
         const ctx = this.ctx,

@@ -28,7 +28,8 @@ async function run() {
         (['bootstrap','pioneer-build','peaceful-upkeep'].includes(process.argv[2]) || energyTrial || roadTrial || progressionTrial || stressTrial) && process.argv[3];
     const bundle = fs.readFileSync(bundlePath || path.join(__dirname, '../../build/colony/main.js'), 'utf8');
     const portalWorld = ['portal-source','portal-target'].includes(process.argv[2]);
-    const name = process.argv[2] === 'portal-target' ? 'W2N2' : 'W1N1';
+    const resourceTrial = ['mineral-station', 'mineral-layout', 'remote-guard', 'road-cleanup'].includes(process.argv[2]);
+    const name = resourceTrial ? 'W49N41' : process.argv[2] === 'portal-target' ? 'W2N2' : 'W1N1';
     console.log('Isolated world:', dir);
     try {
         await server.world.reset();
@@ -53,7 +54,7 @@ async function run() {
             // A short pass on the approach that serves both controller and construction traffic.
             for (let y=1;y<49;y++) if (y!==24 && y!==25) terrain.set(20,y,'wall');
         }
-        if (cpuTrial || ['remote', 'campaign', 'outpost', 'pioneer-build'].includes(process.argv[2]))
+        if (cpuTrial || ['remote', 'remote-ledger', 'campaign', 'outpost', 'pioneer-build'].includes(process.argv[2]))
             terrain.set(25, 0, 'plain');
         if (process.argv[2] === 'campaign') terrain.set(25, 49, 'plain');
         await server.world.setTerrain(name, terrain);
@@ -68,7 +69,7 @@ async function run() {
             room: name,
             x: 25,
             y: 25,
-            ...(cpuTrial || progressionTrial || stressTrial || portalWorld ? { cpu: 20 } : {}),
+            ...(cpuTrial || progressionTrial || stressTrial || portalWorld || resourceTrial ? { cpu: 20 } : {}),
             // Local driver names its shard after the host. Model the designated account authority
             // for this fixture; the bot module and market settlement engine run unchanged.
             modules: portalWorld ? require('./private-portal-world.cjs').modules(bundle,process.argv[2]) : roadTrial ? {
@@ -81,6 +82,18 @@ async function run() {
                   }
                 : { main: bundle }
         });
+        if (['perimeter-seal', 'perimeter-workarea'].includes(process.argv[2]))
+            return await require('./private-perimeter.cjs')(server, bot, name, process.argv[2] === 'perimeter-workarea');
+        if (process.argv[2] === 'perimeter-fortify')
+            return await require('./private-perimeter-fortify.cjs')(server, bot, name);
+        if (process.argv[2] === 'mineral-station')
+            return await require('./private-mineral-station.cjs')(server, bot, name);
+        if (process.argv[2] === 'mineral-layout')
+            return await require('./private-mineral-layout.cjs')(server, bot, name);
+        if (process.argv[2] === 'remote-guard')
+            return await require('./private-remote-guard.cjs')(server, bot, name);
+        if (process.argv[2] === 'road-cleanup')
+            return await require('./private-road-cleanup.cjs')(server, bot, name);
         if (portalWorld) return await require('./private-portal-world.cjs').run(server,bot,name,process.argv[2]);
         if (stressTrial) return await require('./private-stress.cjs')(server, bot, name, terrain, process.argv[2].slice(7));
         if(progressionTrial)return await require('./private-progression.cjs')(server,bot,name,process.argv[2].slice(9));
@@ -114,7 +127,8 @@ async function run() {
                 process.argv[2] === 'account-raw'
             );
         if (process.argv[2] === 'industry') return await require('./private-industry.cjs')(server, bot, name);
-        if (process.argv[2] === 'remote') return await require('./private-remote.cjs')(server, bot, name);
+        if (['remote', 'remote-ledger'].includes(process.argv[2]))
+            return await require('./private-remote.cjs')(server, bot, name, process.argv[2] === 'remote-ledger');
         if (process.argv[2] === 'outpost') return await require('./private-outpost.cjs')(server, bot, name);
         if (process.argv[2] === 'pioneer-build') return await require('./private-outpost.cjs')(server, bot, name, true);
         if (process.argv[2] === 'storage') return await require('./private-storage.cjs')(server, bot, name);

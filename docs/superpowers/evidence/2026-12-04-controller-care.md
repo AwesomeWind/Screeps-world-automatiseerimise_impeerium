@@ -26,3 +26,11 @@ REPLICA_RESULT=build/colony/care-result.json node --no-node-snapshot colony/test
 ```
 
 其余场景名为 `care-peace`、`care-routine`、`care-threat`、`care-blocked`。结果中的 `deadlineGain` 读取引擎的绝对降级截止时间，工地进度、升级次数与能量消耗取自结算事件。
+
+## shard3 上线核对
+
+2026-12-04，北京时间约 14:45，从 tick 84659406 切换正式世界到 `colony-1008d55`。MCP 回读活动标志及 244,311 字节的 main，SHA-256 与上述私服候选一致。账号仅在 shard3 拥有房间和 CPU 配额。原正式分支 `colony-1d8b50e` 保留可供回退。
+
+三次官服房间对象采样的起止 tick 分别为 84659409、84659421、84659433，各次读取均在对应单一 tick 完成。W49N41 的绝对降级截止时间三次都是 84804981，Lab (26,20) 的施工进度为 5,542 → 5,642 → 5,742。MCP 在 tick 84659408、84659421、84659432 读到的维护状态均为 standby，日常启动线 105,000，最后一次剩余 145,549。MCP 在 tick 84659425 读到一名 worker 对该 Lab 的 build 返回 OK，另两名 worker 分别正在向 Tower、Storage 的交付目标移动。
+
+W49N42 三次实读均为 RCL 2，控制器进度 40,846 → 40,882 → 40,918，每次均有一名活动 miner 和三名活动 hauler。MCP 在 tick 84659432 读到驻点升级工、供能 hauler 和 25 个已确认的驻点升级 tick。此轮核对的是上线后正常倒计时下的派工与两房实际推进；入侵、封锁和断供的证据取自上面的私服对照。

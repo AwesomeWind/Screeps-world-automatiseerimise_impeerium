@@ -2,6 +2,7 @@ import { accountItems } from './account-policy.js';
 import { available, quoteSide, ACCOUNT_QUOTE_INTERVAL } from './account-market.js';
 import { reagents } from './industry.js';
 import { affordable } from './terminal-market.js';
+import { amount } from './logistics.js';
 
 const raw = new Set([
     'energy',
@@ -299,7 +300,7 @@ export class MarketPricing {
                 resource,
                 n,
                 ctx,
-                resource === RESOURCE_ENERGY ? Math.min(fuel, stock) : fuel
+                resource === RESOURCE_ENERGY ? Math.min(fuel, industry.energyExport.available) : fuel
             );
             if (recipe) {
                 let feesLeft = fuel,
@@ -309,7 +310,12 @@ export class MarketPricing {
                     const batches = Math.ceil(n / recipe.output),
                         required = batches * perBatch;
                     const q = roomBook(type, required, ctx, feesLeft);
-                    report.ingredients.push({ type, required, quote: q });
+                    const warehouse = ctx.stock.reduce((sum, s) => sum + amount(s, type), 0);
+                    const recent = ctx.flow.state.lastWindow;
+                    const external = type === RESOURCE_ENERGY && recent?.external
+                        ? { from: recent.start, to: recent.end, routes: recent.external }
+                        : undefined;
+                    report.ingredients.push({ type, required, quote: q, warehouse, external });
                     if (!q || q.quantity !== required) {
                         missingCost = true;
                         break;
@@ -318,7 +324,10 @@ export class MarketPricing {
                     total += (q.net * n) / (batches * recipe.output);
                 }
                 report.costStatus = missingCost ? 'unknown' : 'direct_inputs_valued';
-                if (!missingCost) addFloor('ingredients', total);
+                if (!missingCost) {
+                    addFloor('ingredients', total);
+                    if (report.quote?.quantity === n) report.directMargin = report.quote.net - total;
+                }
             }
         }
         report.available = stock;
@@ -328,8 +337,14 @@ export class MarketPricing {
         if (!report.floor) return stop(h.reason || 'manual_floor_required');
         if (!report.quote || report.quote.quantity < n) return stop('insufficient_bid_depth');
         if (stock === null || stock < n) return stop('inventory_reserved');
-        if (ctx && (!ctx.canInvest || ctx.room.terminal.cooldown))
-            return stop(ctx.canInvest ? 'terminal_cooldown' : 'room_not_ready');
+        if (ctx) {
+            const energy = this.production.plans.get(ctx).energyExport;
+            const ready = resource === RESOURCE_ENERGY ? energy.reason === 'ready' : ctx.canInvest;
+            if (!ready || ctx.room.terminal.cooldown) return stop(ready ? 'terminal_cooldown' : 'room_not_ready');
+            if (resource === RESOURCE_ENERGY &&
+                report.quote.gross / (report.quote.quantity + report.quote.fee) < Math.max(manual, ctx.policy.energyPrice))
+                return stop('energy_value_below_floor');
+        }
         report.verdict = report.quote.net >= report.floor.total ? 'sell' : 'wait';
         report.reason = report.verdict === 'sell' ? 'net_meets_floor' : 'net_below_floor';
         return report;

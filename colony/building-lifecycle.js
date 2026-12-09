@@ -3,6 +3,7 @@ import { manageRoadRemoval } from './road-removal.js';
 import {
     authorized,
     count,
+    isLinkTrim,
     lifecycleActions,
     matches,
     position,
@@ -22,6 +23,14 @@ const jobFor = (obj, action) => ({
 });
 const used = (obj) => Object.keys(obj.store || {}).filter((r) => obj.store[r] > 0);
 const key = (p) => p.x * 50 + p.y;
+
+function retainedSender(ctx, obj, sourceId) {
+    const source = ctx.sources.find((s) => s.id === sourceId);
+    if (!obj.my || obj.structureType !== 'link' || !source || obj.pos.getRangeTo(source) > 2 ||
+        ctx.memory.layout.cells.some((p) => matches(p, 'link', obj.pos)) || protectedSource(ctx, obj, { type: 'link' }))
+        return;
+    return ctx.links?.provenReplacement(obj, source);
+}
 
 function vacant(ctx, type, p) {
     if (!p || ![p.x, p.y].every((n) => Number.isInteger(n) && n >= 2 && n <= 47)) return false;
@@ -56,11 +65,17 @@ function reviewAssets(ctx) {
     }
     for (const obj of ctx.structures) {
         if (ctx.memory.lifecycle.retired[obj.id]) continue;
+        if (ctx.links?.hub && obj.my && obj.structureType === 'link' && !planned(obj)) {
+            items.push({
+                id: obj.id, type: 'link', action: 'remove', reason: 'outside_target_layout',
+                source: ctx.links?.senders?.get(obj.id),
+                hold: protectedSource(ctx, obj, { type: 'link' }) || undefined
+            });
+        }
         if (
             obj.my &&
             obj.structureType === 'rampart' &&
-            !planned(obj) &&
-            !ctx.structures.some((o) => o !== obj && same(o.pos, obj.pos))
+            layout.surplusRamparts?.includes(obj.id)
         )
             items.push({ id: obj.id, type: 'rampart', action: 'retire', reason: 'no_current_cover' });
         if (
@@ -167,17 +182,19 @@ export function offline(ctx, obj) {
         return false;
     if (state.retired[obj.id]) return true;
     const job = state.job;
-    return job?.id === obj.id && job.phase === 'drain' && authorized(ctx.policy, job);
+    return job?.id === obj.id && job.phase === 'drain' && !isLinkTrim(job) && authorized(ctx.policy, job);
 }
 
 export function drainBuilding(ctx) {
     const job = ctx.memory.lifecycle?.job;
     if (job?.phase !== 'drain' || !safeRoom(ctx) || !authorized(ctx.policy, job)) return;
     const source = ctx.structures.find((o) => o.id === job.id);
-    if (!source) return;
+    if (!source || (isLinkTrim(job) && !retainedSender(ctx, source, job.source))) return;
     for (const res of used(source)) {
         const sink = ctx.stock.find((s) => s.id !== job.id && ctx.freight.space(s, res));
-        if (sink) ctx.freight.order(source, sink, res, source.store[res]);
+        if (!sink) continue;
+        ctx.freight.order(source, sink, res, source.store[res]);
+        if (isLinkTrim(job)) ctx.linkTrimDrain = true;
     }
 }
 
@@ -188,17 +205,34 @@ export class BuildingLifecycle {
     }
     finish(outcome) {
         const s = this.state;
+        const trim = isLinkTrim(s.job);
         s.last = { ...s.job, outcome, tick: Game.time };
+        if (trim && outcome === 'completed') s.lastLinkTrim = Game.time;
         delete s.job;
         delete s.proposal;
-        if (outcome !== 'completed') s.pauseAutomatic = true;
+        if (outcome !== 'completed' && !(trim && outcome === 'obsolete')) s.pauseAutomatic = true;
+    }
+    planLinkTrim() {
+        const { ctx, state } = this;
+        if (state.job || state.pauseAutomatic || ctx.policy.linkLifecycle !== 'trim' || !safeRoom(ctx) ||
+            (state.lastLinkTrim && !(ctx.flow.state.lastWindow?.start >= state.lastLinkTrim))) return;
+        for (const link of ctx.byType('link')) {
+            const source = ctx.links?.senders?.get(link.id);
+            const retained = source && retainedSender(ctx, link, source);
+            if (!retained) continue;
+            state.job = { ...jobFor(link, 'remove'), source, retained: retained.id, reason: 'redundant_source_link' };
+            return;
+        }
     }
     exclude(job) {
         const { state, ctx } = this;
         if (!state.excluded.some((c) => matches(c, job.type, job.from)))
             state.excluded.push({ type: job.type, ...job.from, id: job.id });
-        if (job.action !== 'migrate') return;
         const layout = ctx.memory.layout;
+        if (job.action !== 'migrate') {
+            if (job.type === 'link') delete layout.topology;
+            return;
+        }
         layout.cells = layout.cells.filter((c) => !matches(c, job.type, job.from));
         if (!layout.cells.some((c) => matches(c, job.type, job.to)))
             layout.cells.push({ type: job.type, ...job.to });
@@ -231,6 +265,7 @@ export class BuildingLifecycle {
         }
         if (!state.job && state.proposal && authorized(ctx.policy, state.proposal) && !state.pauseAutomatic)
             state.job = { ...state.proposal };
+        this.planLinkTrim();
         if (state.job) this.step(state.job);
         if (state.job?.placed === Game.time) report.placed++;
         report.lifecycle = {
@@ -289,6 +324,11 @@ export class BuildingLifecycle {
         if (!safeRoom(ctx)) {
             job.hold = 'safety';
             return;
+        }
+        if (!job.cleared && isLinkTrim(job)) {
+            const retained = retainedSender(ctx, obj, job.source);
+            if (!retained) return this.finish('obsolete');
+            job.retained = retained.id;
         }
         if (cancel) {
             if (!obj.my || (job.type === 'spawn' && !ctx.spawns.length)) {

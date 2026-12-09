@@ -1,4 +1,5 @@
 import { amount, free, approachable, nearest, moveLocal } from './logistics.js';
+import { recordRemoteDelivery } from './remote-ledger.js';
 
 // All observations belong to one room. The completed window remains available through Colony.status().
 export class EnergyFlow {
@@ -158,6 +159,9 @@ export class EnergyFlow {
             if (fromStock && !intoStock) w.stockOut += quantity;
             const carrier = Game.getObjectById(e.objectId);
             const memory = carrier?.body && carrier.memory?.colony;
+            if (carrier?.my && memory?.remoteCargo && room.name !== memory.remoteCargo.origin) {
+                recordRemoteDelivery(memory, w, quantity, intoStock);
+            }
             const trip = memory?.fieldTrip;
             if (!trip || trip.deliverAt !== Game.time - 1 || trip.to !== targetId) continue;
             const stats = this.state.sources[trip.source];
@@ -253,8 +257,21 @@ export class EnergyFlow {
         return true;
     }
     deliver(creep, target, limit = Infinity) {
-        if (!target || !this.ctx.freight.deliver(creep, target, RESOURCE_ENERGY, limit)) return false;
+        if (!target) return false;
+        const { room, freight, fieldExportTerminal } = this.ctx;
         const m = creep.memory.colony;
+        if (
+            fieldExportTerminal && target === room.storage && m.fieldTrip &&
+            creep.pos.isNearTo(target) && creep.pos.isNearTo(fieldExportTerminal)
+        ) {
+            const shipment = Math.min(limit, amount(creep));
+            if (
+                amount(fieldExportTerminal) + shipment <= 5000 &&
+                freight.space(fieldExportTerminal, RESOURCE_ENERGY) >= shipment &&
+                freight.deliver(creep, fieldExportTerminal, RESOURCE_ENERGY, shipment)
+            ) target = fieldExportTerminal;
+            else if (!freight.deliver(creep, target, RESOURCE_ENERGY, limit)) return false;
+        } else if (!freight.deliver(creep, target, RESOURCE_ENERGY, limit)) return false;
         if (m.fieldTrip && m.task.result === OK) {
             const trip = m.fieldTrip;
             Object.assign(trip, { deliverAt: Game.time, to: target.id });

@@ -35,14 +35,22 @@ async function prepareRemote(server, bot, home) {
     await server.start();
 }
 
-module.exports = async function verifyRemote(server, bot, home) {
+module.exports = async function verifyRemote(server, bot, home, verifyAccounting = false) {
     const world = server.world,
         target = 'W1N2';
     await prepareRemote(server, bot, home);
     const evidence = {};
+    const { env } = server.common.storage;
+    const constants = server.common.configManager.config.common.constants;
+    const awayCargo = new Map();
+    const bodies = new Set();
+    const physical = { warehouse: 0, localUse: 0, spawnEnergy: 0 };
+    const closed = { ...physical, cpu: 0, creepTicks: 0 };
+    let closedAt;
     let prior = {},
         returner;
-    for (let tick = 1; tick <= 1400; tick++) {
+    const threatAt = verifyAccounting ? 1800 : 0;
+    for (let tick = 1; tick <= threatAt + 1400; tick++) {
         await server.tick();
         assert.deepEqual(
             (await bot.newNotifications).map((n) => n.message),
@@ -55,6 +63,45 @@ module.exports = async function verifyRemote(server, bot, home) {
         const units = [...here, ...there].filter(
             (o) => o.type === 'creep' && o.user === bot.id && !o.spawning
         );
+        if (verifyAccounting) {
+            const flow = memory.colony.rooms[home].energyFlow;
+            const last = flow.lastWindow;
+            if (last && last.end !== closedAt) {
+                closedAt = last.end;
+                for (const k of Object.keys(closed)) closed[k] += last.external?.[target]?.[k] || 0;
+            }
+            const totals = Object.fromEntries(Object.entries(closed).map(([key, n]) =>
+                [key, n + (flow.window.external?.[target]?.[key] || 0)]
+            ));
+            for (const key of Object.keys(physical)) assert.equal(totals[key], physical[key], key + ' at ' + tick);
+            if (totals.warehouse) {
+                evidence.firstWarehouse ||= tick;
+                evidence.accounting = totals;
+            }
+            const objects = [...here, ...there];
+            for (const o of objects) {
+                if (bodies.has(o._id) || o.type !== 'creep' || o.user !== bot.id) continue;
+                if (!['courier', 'prospector', 'reserver'].some((role) => o.name.startsWith(role + '-')))
+                    continue;
+                bodies.add(o._id);
+                physical.spawnEnergy += o.body.reduce((n, b) => n + constants.BODYPART_COST[b.type], 0);
+            }
+            const [log] = await env.hmget(env.keys.ROOM_EVENT_LOG, [home]);
+            const warehouses = new Set(here.filter((o) => ['storage', 'terminal'].includes(o.type)).map((o) => o._id));
+            for (const e of JSON.parse(log || '[]')) {
+                if (e.event !== constants.EVENT_TRANSFER || e.data.resourceType !== 'energy') continue;
+                const carried = awayCargo.get(e.objectId) || 0;
+                const quantity = Math.min(carried, e.data.amount);
+                if (!quantity) continue;
+                physical[warehouses.has(e.data.targetId) ? 'warehouse' : 'localUse'] += quantity;
+                awayCargo.set(e.objectId, carried - quantity);
+            }
+            for (const c of units) {
+                if (c.room !== target || !c.name.startsWith('courier-')) continue;
+                const energy = c.store?.energy || 0;
+                if (energy > (prior[c.name]?.energy || 0)) awayCargo.set(c._id, energy);
+            }
+        }
         const remote = Object.values(memory.colony.operations).find((o) => o.kind === 'remote');
         if (memory.colony.intel[target]?.seen) evidence.scouted ||= tick;
         if (remote?.status === 'active') evidence.activated ||= tick;
@@ -70,7 +117,7 @@ module.exports = async function verifyRemote(server, bot, home) {
             )
                 evidence.delivered ||= tick;
         }
-        if (evidence.delivered && !evidence.threat) {
+        if (tick >= threatAt && evidence.delivered && (!verifyAccounting || evidence.accounting) && !evidence.threat) {
             returner = units.find((c) => c.room === target && c.name.startsWith('prospector-'))?.name;
             if (returner) {
                 await world.addRoomObject(target, 'creep', 20, 40, {
@@ -91,6 +138,11 @@ module.exports = async function verifyRemote(server, bot, home) {
         if (evidence.paused && here.some((c) => c.name === returner)) evidence.evacuated ||= tick;
         if (evidence.evacuated && remote?.status === 'active' && there.some((c) => c.name === returner)) {
             evidence.resumed = tick;
+            if (verifyAccounting) {
+                assert.ok(evidence.accounting.warehouse > 0);
+                assert.ok(evidence.accounting.spawnEnergy > 0);
+                assert.ok(evidence.accounting.cpu > 0 && evidence.accounting.creepTicks > 0);
+            }
             console.log(JSON.stringify({ ticks: tick, evidence }, null, 2));
             return;
         }

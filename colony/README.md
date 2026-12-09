@@ -96,6 +96,9 @@ Colony.boost('worker-name', 'LH') // 给有相应身体部件的 creep 登记 bo
 - 施工保留现有建筑。新占领的房间先安排 Spawn，已有 Spawn 的 RCL 1 房间优先解锁扩展。城市规划保留采运通道，记录冲突坐标和载货 creep 的常走路段。
 - 对外行动从相邻房间挑选目标。系统记录侦察时间、所有权、预定和敌情。外矿配备采集、运输及条件允许时的预定单位。看到敌人会召回该线路，重新取得安全视野后再恢复。殖民持续到新 Spawn 建成。
 - 工业从可用建筑、配方、原料及身体部件判断可执行性。高级商品需要已获得相应等级及效果的 Factory。Terminal 优先支援其他房间的能源和工业原料，出售再核对库存和交易能耗。
+- `Colony.status(room).economy.energyExport` 给出能量销售的状态和储备线。储备线包含运行储备、工业用量，以及 RCL 8 以下一个矿点刷新周期的升级和在建关键设施所需能量。采运积压时，已有销售权限的稳定房间可以利用顺路到 Terminal 的矿点回程备货。扣掉成交量和运费后的库存须达到储备线，买单按每份实际耗用库存带来的 Credits 比较。
+- `Colony.status(room).economy.cash` 按房间累计已结算的市场销售额、采购额和两者差额，起点为首次运行此版本的 tick。房间之间的直接划转可在 `energyFlow` 核对，账户道具的成交在 `Colony.account()` 查询。
+- `energyFlow.window.external` 和 `energyFlow.lastWindow.external` 按外矿房间分别记录仓库实收 `warehouse`、直接补给 `localUse`、确认的孵化能量 `spawnEnergy` 和远征 creep 执行 CPU `cpu`。`Colony.pricing` 的配方报告显示原料的实际仓库库存、上个完整窗口里的外矿到货和成本。`directMargin` 是该数量的报价扣除原料机会成本及交易运费后的估算。
 - 实现入口为 `main.js`。策略、房间经济、人口、运输、城市、远征和工业分别位于同目录的模块。使用 `Memory.colony` 保存战略、布局、情报、行动和房间摘要。
 
 ## 建筑生命周期
@@ -108,6 +111,8 @@ Colony.boost('worker-name', 'LH') // 给有相应身体部件的 creep 登记 bo
 | `rampartLifecycle`、`containerLifecycle` | `retire`、`remove`、`migrate` | 保护现有建筑的罩、缺少替代运输的矿旁容器受保护 |
 | `extensionLifecycle` | `remove`、`migrate` | 保留最后一座。授权 migrate 后会自动寻找迁走挡路 Extension 可恢复服务的 Lab |
 | `towerLifecycle`、`linkLifecycle`、`labLifecycle`、`factoryLifecycle` | `remove`、`migrate` | 保护最后一座塔、Link 接收端和已验证的矿点链路、进行中的合成批次与待处理 boost |
+
+`linkLifecycle = 'trim'` 专用于自动清理冗余的矿点发送 Link。目标位于当前蓝图之外，同矿的保留发送端须通过完整 300 tick 交付验证，候选在上一窗和当前窗均无发送。Bot 排空候选后逐座移除。确认一次移除后，下一座等到一次完整的移除后交付窗再处理。`remove` 和 `migrate` 继续接受按建筑 ID 的人工任务。
 | `spawnLifecycle`、`storageLifecycle`、`terminalLifecycle` | `migrate` | 禁止单独拆除，要求备用 Spawn 或另一座可用仓储设施 |
 
 除上述自动疏通 Lab 和道路策略外，评估建议都需显式指定对象。先设置房间级对应权限，再调用 `Colony.lifecycle(room, { action, id, confirm: id, to })`。目标必须来自该房间，迁移需提供同房间新坐标 `to: {x, y}`。查看预案只需执行以下命令。
@@ -221,6 +226,44 @@ Colony.set('purchaseMode', 'buy', 'W49N41')
 - **维修工** 从工人配额拆出一名，面向长期维修积压。在房间稳定、库存在储备线以上且工人预算允许时启用。队列继续保留至少两名通用工人用于建造和升级。维修工无合适维修对象时帮忙执行通用工人任务。
 - **断链处理** 根据当前可用 Link 和交付事实重新计算所需 hauler。掉线后普通搬运可接管，分发工仍能使用已有的物流救援。已在岗单位自然换班后调整补员。
 
+## 房间外围防御
+
+`perimeterDefense` 默认 `off`。`seal` 以最少罩位封住地图出口到工作区的地面路线，`fortify` 在同样的通路约束下，比较关键罩和设施的攻击位、前排治疗位及 Tower 覆盖。强化只在房间明确启用时生效。
+
+| 房间设置 | 默认值 | 用途 |
+| --- | ---: | --- |
+| `perimeterRampartLimit` | 0 | 所选外围罩位总数上限，0 表示不设绝对上限 |
+| `perimeterExtraRamparts` | 3 | 强化时可比最少围合多用的罩位 |
+| `perimeterAttackLimit` | 2 | 单个关键罩位可接受的远程攻击站位上限 |
+| `perimeterHealLimit` | 2 | 单段前排可接受的额外治疗站位上限 |
+
+```js
+Colony.set('perimeterRampartLimit', 50, 'W49N41')
+Colony.set('perimeterDefense', 'fortify', 'W49N41')
+Colony.status('W49N41').planning.perimeter
+```
+
+强化在有限组可施工的候选中优先选满足压力目标的最少罩位。预算内仍有暴露时，`threat.withinLimits` 为 `false`，Bot 使用能降低主要威胁的可行封线。`threat` 中的站位是地形与射程估计，基本罩位开工和派工先于侧向加固罩位。只有选中的罩都建成且为私有时才报告 `sealed`。
+
+## 定岗矿物采运
+
+启用工业的 RCL 6 及以上房间会自动检查矿点的邻格，优先接管可达的现有 Container。在同一施工阶段的候选中，按运输取货位置到仓库的路面成本选址，同时保留重要设施的通路。选址结果按矿点 ID 写入房间 `mineralSites`，工位可用时继续复用，永久堵塞后重选。Container 丢失后在原位补建。旧坐标设置在读取房间策略时自动清除。
+
+实际 Container 和 Extractor 就绪后，`mineralMiner` 用 `WORK`、`MOVE` 固定站在 Container 上采矿，`mineralHauler` 将矿物从该箱运到 Storage 或 Terminal。工位的同格罩随实际 Container 建成后开工，矿物道路接到该工位的取货范围。箱内剩余空间不足一次采收量时停采，已有异种货物占满时由专运工清箱。
+
+```js
+Colony.status('W49N41').mineral
+```
+
+## 邻房外矿护卫
+
+`remoteGuardTarget` 指定本房正在运营的一个邻接外矿，默认空值。外矿遇敌即召回采运。能由单名远程护卫应对的威胁会创建独立的 `remote_guard` 任务，孵化优先级低于本房紧急防守。未交战的非战斗单位和超出能力的武装部队触发撤回与观察。已经交战的同一入侵者被打掉攻击部件后，护卫可以继续完成清场。清场后按既有外矿冷却规则恢复采运。
+
+```js
+Colony.set('remoteGuardTarget', 'W48N41', 'W49N41')
+Colony.status('W49N41').operations
+```
+
 ## 本地任务队列
 
 `localTasks` 默认 `observe`，沿用原派工。私服可将房间设置为 `active`。稳定的 RCL4+ 房间有可用 Storage 时，矿运可按趟领取，普通工人可保留建造、维修和升级目标。孵化救援、紧急维修、专属升级供能、控制器保级、Link 搬运和工业请求沿用原有优先规则。
@@ -247,6 +290,10 @@ node --no-node-snapshot colony/test/private-server.cjs peaceful-upkeep
 node --no-node-snapshot colony/test/private-server.cjs construction-peace
 node --no-node-snapshot colony/test/private-server.cjs construction-alert
 node --no-node-snapshot colony/test/private-server.cjs road-before-lab
+node --no-node-snapshot colony/test/private-server.cjs perimeter-fortify
+node --no-node-snapshot colony/test/private-server.cjs mineral-station
+node --no-node-snapshot colony/test/private-server.cjs mineral-layout
+node --no-node-snapshot colony/test/private-server.cjs remote-guard
 node colony/test/compare-worker-roads.cjs /path/to/previous/main.js
 node --no-node-snapshot colony/test/private-server.cjs energy-home
 node --no-node-snapshot colony/test/private-server.cjs energy-young
