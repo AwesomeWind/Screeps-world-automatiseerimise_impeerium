@@ -5,13 +5,29 @@ function approach(creep, target, range) {
     return result === OK || result === ERR_TIRED;
 }
 
+function advancingController(ctx) {
+    const level = ctx.room.controller.level;
+    return level > 2 && level < 8 && ['advance_controller', 'produce'].includes(ctx.progress.goal);
+}
+
+// A proven mining Link can replace field hauling while the controller still needs a ground feeder.
+export function controllerFeedDepot(ctx) {
+    const { links, room, memory } = ctx;
+    if (!advancingController(ctx) || !ctx.controllerAccess || ctx.construction.alert || ctx.summary.health !== 'stable' ||
+        !links?.distributorProven() || !ctx.sources.every(source => links.proven(source)) ||
+        amount(room.storage) < ctx.policy.reserveEnergy) return;
+    const relay = links.controller;
+    if (relay && memory.lastControllerLink === relay.id && Game.time - memory.lastControllerLinkUse <= 100) return;
+    return room.storage;
+}
+
 // Keep a supplied worker at the controller when the room can afford the next RCL.
 export function earlyUpgrade(ctx) {
     const { room, memory } = ctx;
     const level = room.controller.level;
     const matureSurplus =
         level === 8 && ctx.progress.goal === 'gain_gcl' && ctx.canInvest && !ctx.sites.length;
-    const advancing = level > 2 && level < 8 && ['advance_controller', 'produce'].includes(ctx.progress.goal);
+    const advancing = advancingController(ctx);
     if (level !== 2 && !advancing && !matureSurplus) {
         delete memory.earlyUpgrade;
         return;
@@ -31,6 +47,7 @@ export function earlyUpgrade(ctx) {
                   (src) => src.pos.getRangeTo(s) <= 1 && !ctx.bins.some((bin) => bin.pos.getRangeTo(src) <= 1)
               )
     );
+    const feederCount = ctx.controllerDepot ? 1 : 2;
     if (
         !ctx.controllerAccess ||
         ctx.construction.alert ||
@@ -40,7 +57,7 @@ export function earlyUpgrade(ctx) {
         ctx.byType(STRUCTURE_EXTENSION).length < CONTROLLER_STRUCTURES[STRUCTURE_EXTENSION][2] ||
         !ctx.sources.every((s) => miners.some((c) => c.memory.colony.source === s.id)) ||
         workers.length < 2 ||
-        (!relay && (carriers.length < 2 || !available.length))
+        (!relay && (carriers.length < feederCount || !available.length))
     ) {
         if (memory.earlyUpgrade) delete memory.earlyUpgrade.workerId;
         return;
@@ -65,7 +82,8 @@ class ControllerStation {
             this.state.worker = this.worker.name;
         }
         const depot = ctx.flow.recovery?.storage;
-        if (depot && amount(depot) >= ctx.policy.reserveEnergy &&
+        this.supplyDepot = ctx.controllerDepot;
+        if (!this.supplyDepot && depot && amount(depot) >= ctx.policy.reserveEnergy &&
             ctx.flow.fields.some((f) => f.source.pos.getRangeTo(this.worker) > depot.pos.getRangeTo(this.worker)))
             this.supplyDepot = depot;
         let eligible = this.supplyDepot && ctx.policy.localTasks === 'active'

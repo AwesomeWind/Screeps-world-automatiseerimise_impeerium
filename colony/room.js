@@ -10,7 +10,7 @@ import { Construction } from './construction.js';
 import { NewRoomUpkeep } from './upkeep.js';
 import { EnergyLinks } from './links.js';
 import { repairQuota, runRepairer, runDistributor } from './specialists.js';
-import { earlyUpgrade } from './early-upgrade.js';
+import { earlyUpgrade, controllerFeedDepot } from './early-upgrade.js';
 import { RoomProgression } from './progression.js';
 import { controllerCaretaker } from './controller-care.js';
 import { MineralStation } from './mineral-station.js';
@@ -72,6 +72,7 @@ export class RoomEconomy {
             this.mineralStation = new MineralStation(this, this.minerals[0]);
         this.progress = new RoomProgression(this);
         this.flow.planRecovery();
+        this.controllerDepot = controllerFeedDepot(this);
         this.early = earlyUpgrade(this);
         this.caretaker = controllerCaretaker(this);
         if (policy.localTasks === 'active') new RoomTasks(this);
@@ -209,7 +210,9 @@ export class RoomEconomy {
             'bootstrap_and_controller',
             localBootstrap ? { bodyProfile: 'local_starter' } : noWork ? {} : workerOptions
         );
-        const linked = this.sources.filter((s) => this.links?.proven(s)).length;
+        const provenSources = this.sources.filter((s) => this.links?.proven(s));
+        const linked = provenSources.length;
+        if (this.summary.links) this.summary.links.proven = provenSources.map(source => source.id);
         const staffedHub = !!this.links?.distributorProven();
         const selfSupplied =
             staffedHub &&
@@ -290,7 +293,13 @@ export class RoomEconomy {
         const extras = recovery?.detouring ? 0 : this.flow.extraHaulers();
         const throughput = this.links?.carrierFloor() || 0;
         const steadyHaulers = recovery?.ground ? recovery.ground + Number(!!this.early?.feeder) : 0;
-        const groundHaulers = Math.max(throughput, carriers + extras, steadyHaulers);
+        const groundForEnergy = Math.max(throughput, carriers + extras, steadyHaulers);
+        const energyHaulers = Math.max(groundForEnergy, Number(!!this.controllerDepot));
+        const batchTransport = this.memory.productionBatch?.active && this.canInvest &&
+            this.stock.includes(this.room.terminal) && policy.industry && policy.trade &&
+            (policy.productionMode === 'active' || policy.productionMode === 'once');
+        const dedicatedHaulers = Number(!!this.controllerDepot) + Number(!!batchTransport);
+        const groundHaulers = Math.max(energyHaulers, dedicatedHaulers);
         if (policy.specialists)
             this.summary.specialists = {
                 provenSources: linked,
@@ -312,7 +321,8 @@ export class RoomEconomy {
                 'hauler',
                 groundHaulers,
                 67,
-                extras ? 'field_backlog' : 'ground_round_trip',
+                groundHaulers > energyHaulers ? 'production_batch_transport' : !groundForEnergy ? 'controller_supply' :
+                    extras ? 'field_backlog' : 'ground_round_trip',
                 recovery?.bulk ? { bodyProfile: 'bulk_hauler' } : undefined
             );
         if (this.linkTrimDrain) p.need('hauler', 1, 46, 'drain_surplus_link', { bodyProfile: 'emergency_hauler' });

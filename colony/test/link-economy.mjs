@@ -83,6 +83,38 @@ assert.equal(
     2,
     'fresh RCL5 blueprint needs a real sender/receiver pair'
 );
+
+const staged = room('W8N8', 4);
+structure(staged, 'spawn', { energy: 300 }, 30, 30);
+const stagedMemory = {};
+const stagedContext = (enabled) => {
+    const context = new RoomEconomy(staged, [], { reserveEnergy: 12000, buildSites: 0, specialists: enabled }, stagedMemory, true);
+    context.summary.specialistsStage = { setting: 'auto', enabled };
+    return context;
+};
+planCity(stagedContext(false));
+const reservedPair = stagedMemory.layout.cells.filter(c => c.type === 'link');
+assert.equal(reservedPair.length, 2, 'reserve the first Link pair around the future warehouse at RCL4');
+assert.equal(stagedMemory.layout.audit.linkPlan.status, 'reserved');
+assert.equal(stagedMemory.layout.audit.linkPlan.sources.length, 1);
+assert.ok(stagedMemory.layout.audit.linkPlan.distributorStand);
+assert.equal(staged.sites.filter(s => s.t === 'link').length, 0);
+const warehouse = stagedMemory.layout.cells.find(c => c.type === 'storage');
+structure(staged, 'storage', { energy: 20000 }, warehouse.x, warehouse.y);
+staged.controller.level = 5;
+Game.time += 25;
+planCity(stagedContext(true));
+assert.equal(stagedMemory.layout.audit.linkPlan.status, 'planned');
+assert.deepEqual(stagedMemory.layout.cells.filter(c => c.type === 'link'), reservedPair,
+    'RCL5 uses the pair reserved before the warehouse was built');
+assert.equal(stagedMemory.planning.construction.linkHold, 'site_limit');
+const ready = stagedContext(true);
+ready.policy.buildSites = 2;
+const stagingOccupancy = new Map(ready.structures.map(s => [s.pos.x * 50 + s.pos.y, [s.structureType]]));
+const stagedReport = { placed: 0, conflicts: [] };
+ready.construction.open(reservedPair, stagingOccupancy, stagedReport);
+assert.equal(staged.sites.filter(s => s.t === 'link').length, 2, 'open both Links once the two site slots are free');
+
 const noSpare = room('W3N3', 8);
 structure(noSpare, 'spawn', { energy: 300 });
 structure(noSpare, 'storage', { energy: 8000 }, 31, 24);
@@ -215,6 +247,21 @@ const closeOccupancy = new Map(closeCtx.structures.map((s) => [s.pos.x * 50 + s.
 planEnergyLinks(closeCtx, closeCells, closeOccupancy);
 assert.equal(closeCells.length, 3, 'two nearby sources receive distinct senders');
 assert.ok(closeCells.some((p) => p.x === sharedSender.pos.x && p.y === sharedSender.pos.y));
+
+const corridor = room('W9N9', 5);
+corridor.controller.pos = new Position(41, 24, corridor.name);
+corridor.find(FIND_SOURCES)[0].pos = new Position(30, 24, corridor.name);
+corridor.getTerrain = () => ({ get: (x, y) => (y === 25 && x >= 8 && x <= 43) ||
+    (y === 24 && [13, 14, 30, 31, 41].includes(x)) ? 0 : TERRAIN_MASK_WALL });
+structure(corridor, 'spawn', { energy: 300 }, 8, 25);
+structure(corridor, 'storage', { energy: 20000 }, 13, 24);
+const corridorContext = new RoomEconomy(corridor, [], { reserveEnergy: 12000, specialists: true }, {}, true);
+const corridorCells = [];
+const corridorOccupancy = new Map(corridorContext.structures.map(s => [s.pos.x * 50 + s.pos.y, [s.structureType]]));
+const corridorPlan = planEnergyLinks(corridorContext, corridorCells, corridorOccupancy);
+assert.equal(corridorCells.length, 2, 'try another hub and sender if a Link would cut the only supply route');
+assert.deepEqual(corridorPlan.hub, { x: 14, y: 24 });
+assert.deepEqual(corridorPlan.sources[0].link, { x: 31, y: 24 });
 
 const weak = creep(home, 'weak', [WORK, CARRY, MOVE], {
     colony: { role: 'miner', home: home.name, source: source.id }

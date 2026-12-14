@@ -85,13 +85,21 @@ function access(grid, origin, extra = []) {
     return dist;
 }
 // Check all service positions against the same projected set of new links.
-export function linkAccessCheck(ctx, cells) {
+export function linkAccessCheck(ctx, cells, services = []) {
     const grid = obstacles(ctx, cells),
         origin = ctx.spawns[0]?.pos || cells.find((c) => c.type === 'spawn');
     const base = access(grid, origin);
+    const protectedServices = services.filter(({ pos, range }) => stepsTo(base, pos, range) !== null);
     const reachable = (groups, dist) =>
         groups.every((options) => options.some((p) => dist[index(p.x, p.y)] >= 0));
-    return (groups, extra) => reachable(groups, base) && reachable(groups, access(grid, origin, extra));
+    return (groups, extra, stands) => {
+        if (!reachable(groups, base)) return false;
+        const projected = access(grid, origin, extra);
+        if (!reachable(groups, projected)) return false;
+        if (protectedServices.some(({ pos, range }) => stepsTo(projected, pos, range) === null)) return false;
+        if (stands) stands.push(...groups.map(options => options.filter(p => projected[index(p.x, p.y)] >= 0)));
+        return true;
+    };
 }
 function stepsTo(dist, p, range) {
     let steps = Infinity;
@@ -226,12 +234,23 @@ function serviceLanes(dist, slots) {
     }
     return [...reserved];
 }
-export function labPads(ctx, cells, center, candidates, occupied) {
+function reactionOutputs(labs) {
+    let outputs = 0;
+    for (let i = 0; i < labs.length; i++)
+        for (let j = i + 1; j < labs.length; j++) {
+            const count = labs.filter(p => p !== labs[i] && p !== labs[j] && near(p, labs[i]) <= 2 && near(p, labs[j]) <= 2).length;
+            outputs = Math.max(outputs, count);
+        }
+    return outputs;
+}
+
+export function labPads(ctx, cells, center, candidates, occupied, workTiles = [], replacePad = false) {
     const fixed = locations(ctx, cells, 'lab');
     const terrain = ctx.room.getTerrain(),
-        reserved = new Set(
-            cells.filter((c) => c.type !== 'lab' && c.type !== 'rampart').map((c) => tile(c.x, c.y))
-        );
+        reserved = new Set([
+            ...cells.filter((c) => c.type !== 'lab' && c.type !== 'rampart').map((c) => tile(c.x, c.y)),
+            ...workTiles
+        ]);
     const natural = new Set(
         [ctx.room.controller, ...ctx.sources, ...ctx.minerals].map((o) => tile(o.pos.x, o.pos.y))
     );
@@ -274,6 +293,18 @@ export function labPads(ctx, cells, center, candidates, occupied) {
                 const lanes = serviceLanes(access(grid, center, slots), slots);
                 if (lanes) return { slots, lanes };
             }
+        }
+    }
+    if (replacePad && fixed.length) {
+        const reachable = fixed.filter(p => stepsTo(dist, p, 1) !== null);
+        const additions = candidates.filter(p => allowed(p.x, p.y) && !fixed.some(q => near(p, q) === 0) &&
+            reachable.some(q => near(p, q) <= 2) && stepsTo(dist, p, 1) !== null)
+            .map(p => ({ p, outputs: reactionOutputs([...reachable, p]) }))
+            .sort((a, b) => b.outputs - a.outputs);
+        for (const { p } of additions) {
+            const next = access(grid, center, [p]);
+            const lanes = serviceLanes(next, [...reachable, p]);
+            if (lanes) return { slots: [...fixed, p], lanes };
         }
     }
     return { slots: fixed, lanes: serviceLanes(dist, fixed) || [] };
@@ -341,19 +372,11 @@ export function auditBlueprint(ctx, cells, origin) {
     for (const m of ctx.minerals)
         if (!extractors.some((p) => near(m.pos, p) === 0)) missing.extractor = (missing.extractor || 0) + 1;
     const labs = services.filter((s) => s.type === 'lab' && s.steps !== null);
-    let reactionOutputs = 0;
-    for (let i = 0; i < labs.length; i++)
-        for (let j = i + 1; j < labs.length; j++) {
-            const count = labs.filter(
-                (p) => p !== labs[i] && p !== labs[j] && near(p, labs[i]) <= 2 && near(p, labs[j]) <= 2
-            ).length;
-            reactionOutputs = Math.max(reactionOutputs, count);
-        }
     return {
         tick: Game.time,
         origin: origin ? { x: origin.x, y: origin.y } : null,
         missing,
         services,
-        reactionOutputs
+        reactionOutputs: reactionOutputs(labs)
     };
 }

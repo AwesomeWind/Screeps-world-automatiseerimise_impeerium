@@ -40,6 +40,90 @@ function buildPad(p, center, natural) {
     return ((p.x + p.y - center.x - center.y) & 1) === 0 && natural.every((o) => distance(o.pos, p) > 1);
 }
 
+function reserveLinks(ctx) {
+    const setting = ctx.summary.specialistsStage?.setting ?? ctx.policy.specialists;
+    return setting === 'auto' || setting === true;
+}
+
+function linkWorkTiles(plan) {
+    return [plan?.distributorStand, ...(plan?.sources || []).map(source => source.minerStand)]
+        .filter(Boolean).map(p => tile(p.x, p.y));
+}
+
+function nearbyPads(origin) {
+    const pads = [];
+    for (let x = 3; x < 47; x++) for (let y = 3; y < 47; y++) pads.push({ x, y });
+    return pads.sort(byDistance(origin));
+}
+
+function preservesServicePaths(before, after) {
+    return before.services.every(s => s.type === 'lab' || s.steps == null || after.services.some(p =>
+        p.type === s.type && p.source === s.source && p.steps != null));
+}
+
+function reflowLinkPlan(ctx, layout, occupied, origin, options, blocked) {
+    if (!origin) return null;
+    const movablePads = plan => (plan.blockers || []).filter(p => p.movable &&
+        (p.type === 'lab' || p.type === 'road' || (padTypes.has(p.type) && p.type !== 'storage')));
+    const movable = movablePads(blocked);
+    if (!movable.length) return null;
+    const before = auditBlueprint(ctx, layout.cells, origin);
+    const pads = nearbyPads(origin);
+    const terrain = ctx.room.getTerrain();
+    const natural = [ctx.room.controller, ...ctx.sources, ...ctx.minerals];
+    function tryLayout(moves) {
+        const cells = layout.cells.filter(c => !moves.some(p => c.type === p.type && distance(c, p) === 0));
+        const selected = planEnergyLinks(ctx, cells, occupied, true, options);
+        if (!selected?.sources?.length || !selected.distributorStand) return { blocked: selected };
+        const workTiles = linkWorkTiles(selected);
+        let labAccess = layout.labAccess;
+        for (const from of moves) {
+            if (from.type === 'lab') {
+                const restored = labPads(ctx, cells, origin, pads, occupied, workTiles, true);
+                const newPad = restored.slots.find(p => !cells.some(c => c.type === 'lab' && distance(c, p) === 0));
+                if (!newPad) return {};
+                cells.push({ type: 'lab', x: newPad.x, y: newPad.y });
+                labAccess = restored.lanes;
+            } else if (from.type !== 'road') {
+                const reserved = new Set([...cells.map(c => tile(c.x, c.y)), ...(labAccess || []), ...workTiles]);
+                const dest = pads.find(p => !reserved.has(tile(p.x, p.y)) && buildPad(p, origin, natural) &&
+                    !(terrain.get(p.x, p.y) & TERRAIN_MASK_WALL) && fits(from.type, occupied.get(tile(p.x, p.y))));
+                if (!dest) return {};
+                cells.push({ type: from.type, ...dest });
+            }
+        }
+        const plan = planEnergyLinks(ctx, cells, occupied, true, { ...options, labAccess });
+        if (!plan?.sources?.length || !plan.distributorStand) return {};
+        const audit = auditBlueprint(ctx, cells, origin);
+        if (!preservesServicePaths(before, audit) || (before.reactionOutputs && !audit.reactionOutputs)) return {};
+        return { repair: { cells, labAccess, plan, reactionOutputs: audit.reactionOutputs } };
+    }
+
+    let best;
+    const next = [];
+    for (const from of movable) {
+        const { repair, blocked: conflict } = tryLayout([from]);
+        if (repair?.reactionOutputs >= before.reactionOutputs) return repair;
+        if (repair && (!best || repair.reactionOutputs > best.reactionOutputs)) best = repair;
+        if (conflict?.status === 'blocked') next.push({ from, remaining: movablePads(conflict) });
+    }
+    if (best) return best;
+
+    // A receiver and its stationary operator may need separate reserved pads.
+    const tried = new Set();
+    for (const { from, remaining } of next) {
+        for (const second of remaining) {
+            const key = [tile(from.x, from.y), tile(second.x, second.y)].sort((a, b) => a - b).join('/');
+            if (tried.has(key)) continue;
+            tried.add(key);
+            const { repair } = tryLayout([from, second]);
+            if (repair?.reactionOutputs >= before.reactionOutputs) return repair;
+            if (repair && (!best || repair.reactionOutputs > best.reactionOutputs)) best = repair;
+        }
+    }
+    return best;
+}
+
 // Reuse the saved plan. Relocate only blocked general-purpose pads and their protective ramparts.
 function repairPads(ctx, cells, occupied) {
     const blocked = cells.filter((c) => padTypes.has(c.type) && !fits(c.type, occupied.get(tile(c.x, c.y))));
@@ -49,6 +133,7 @@ function repairPads(ctx, cells, occupied) {
     const natural = [ctx.room.controller, ...ctx.sources, ...ctx.minerals];
     const reserved = new Set(cells.map((c) => tile(c.x, c.y)));
     for (const k of ctx.memory.layout.labAccess || []) reserved.add(k);
+    for (const k of linkWorkTiles(ctx.memory.layout.audit?.linkPlan)) reserved.add(k);
     const pads = [];
     for (let x = 3; x < 47; x++)
         for (let y = 3; y < 47; y++) {
@@ -132,11 +217,28 @@ function design(ctx, occupied) {
         });
         for (const step of path) place('road', step.x, step.y);
     }
-    const labs = labPads(ctx, cells, center, candidates, occupied);
+    const pads = candidates.filter((p) => buildPad(p, center, natural));
+    const reserve = reserveLinks(ctx);
+    let workTiles = [];
+    if (room.storage || reserve) {
+        // Compare local warehouse pads while the surrounding building slots are still movable.
+        const warehouses = room.storage ? [room.storage.pos] : pads.filter(p =>
+            !used.has(tile(p.x, p.y)) && fits('storage', occupied.get(tile(p.x, p.y)))).slice(0, 8);
+        for (const storage of warehouses) {
+            const warehouse = { type: 'storage', x: storage.x, y: storage.y };
+            const candidate = [...cells, warehouse];
+            const plan = planEnergyLinks(ctx, candidate, occupied, true, { storage, reserve, labAccess: [] });
+            if (!plan || plan.status === 'blocked' || !place('storage', warehouse.x, warehouse.y)) continue;
+            for (const link of candidate.filter(c => c.type === 'link')) place(link.type, link.x, link.y);
+            workTiles = linkWorkTiles(plan);
+            for (const k of workTiles) if (!used.has(k)) used.set(k, 'access');
+            break;
+        }
+    }
+    const labs = labPads(ctx, cells, center, candidates, occupied, workTiles);
     for (const p of labs.slots) place('lab', p.x, p.y);
     for (const k of labs.lanes) if (!used.has(k)) used.set(k, 'access');
     // Alternate building pads and diagonal travel lanes; keep an open approach to work positions.
-    const pads = candidates.filter((p) => buildPad(p, center, natural));
     for (const [type, count] of [
         ['tower', 1],
         ['extension', 5],
@@ -147,6 +249,7 @@ function design(ctx, occupied) {
         ['tower', 5],
         ['extension', 55]
     ]) {
+        if (type === 'storage' && cells.some(c => c.type === 'storage')) continue;
         let left = count;
         for (const p of pads) if (place(type, p.x, p.y) && --left === 0) break;
     }
@@ -258,6 +361,7 @@ export function planCity(ctx) {
     const layout = memory.layout;
     const origin = ctx.spawns[0]?.pos || layout.cells.find((c) => c.type === 'spawn');
     const defense = perimeterSettings(policy);
+    const reserve = reserveLinks(ctx);
     const lifecycleState = memory.lifecycle;
     const defenseTopology = defense.mode === 'off' ? '' : [
         (lifecycleState?.excluded || []).map((c) => c.type + tile(c.x, c.y)).sort().join(','),
@@ -287,6 +391,8 @@ export function planCity(ctx) {
     // Existing duplicates are re-evaluated after a new observation window.
     const reviewLinks = linkUseWindow !== undefined && layout.linkUseWindow !== linkUseWindow &&
         [...(ctx.links?.routes?.values() || [])].some((route) => route.length > 1);
+    const stand = layout.audit?.linkPlan?.distributorStand;
+    const standOnTrunk = stand && memory.network?.protectedTiles?.includes(tile(stand.x, stand.y));
     if (
         !layout.audit ||
         layout.topology !== topology ||
@@ -294,17 +400,16 @@ export function planCity(ctx) {
         layout.rampartPlanRevision !== RAMPART_PLAN_REVISION ||
         layout.perimeterPlan?.policyKey !== defense.key ||
         layout.mineralSiteKey !== (ctx.mineralStation?.planningKey() || '') ||
-        reviewLinks ||
+        reviewLinks || standOnTrunk ||
         layout.linkLevel !== room.controller.level ||
+        !!layout.reserveLinks !== reserve ||
         !!layout.specialLinkPlan !== !!policy.specialists
     ) {
         const planned = layout.cells.filter((c) => c.type === 'lab');
         // Older generated layouts had either ten labs or none. Preserve custom partial plans.
         if (!fresh && origin && (planned.length === 0 || (layout.labAccess && planned.length < 10))) {
-            const candidates = [];
-            for (let x = 3; x < 47; x++) for (let y = 3; y < 47; y++) candidates.push({ x, y });
-            candidates.sort(byDistance(origin));
-            const added = labPads(ctx, layout.cells, origin, candidates, occupied);
+            const candidates = nearbyPads(origin);
+            const added = labPads(ctx, layout.cells, origin, candidates, occupied, linkWorkTiles(layout.audit?.linkPlan));
             for (const p of added.slots)
                 if (!planned.some((c) => distance(c, p) === 0))
                     layout.cells.push({ type: 'lab', x: p.x, y: p.y });
@@ -312,15 +417,33 @@ export function planCity(ctx) {
         }
         ctx.mineralStation?.planLayout(layout.cells, origin);
         layout.mineralSiteKey = ctx.mineralStation?.planningKey() || '';
-        planEnergyLinks(ctx, layout.cells, occupied);
+        const linkOptions = {
+            reserve, storage: layout.cells.find(c => c.type === 'storage')
+        };
+        let linkPlan = planEnergyLinks(ctx, layout.cells, occupied, true, linkOptions);
+        if (linkPlan?.status === 'blocked' && reserve) {
+            const repair = reflowLinkPlan(ctx, layout, occupied, origin, linkOptions, linkPlan);
+            if (repair) {
+                layout.cells = repair.cells;
+                layout.labAccess = repair.labAccess;
+                linkPlan = repair.plan;
+            }
+        }
+        if (linkPlan?.status === 'blocked') {
+            for (const o of [...ctx.structures, ...ctx.sites])
+                if (o.my && o.structureType === 'link' && !layout.cells.some(c => c.type === 'link' && distance(c, o.pos) === 0))
+                    layout.cells.push({ type: 'link', x: o.pos.x, y: o.pos.y });
+        }
         planPerimeter(ctx, layout, defense);
         planRamparts(ctx, layout);
         layout.rampartPlanRevision = RAMPART_PLAN_REVISION;
         layout.linkPlanRevision = LINK_PLAN_REVISION;
         layout.linkUseWindow = linkUseWindow;
         layout.linkLevel = room.controller.level;
+        layout.reserveLinks = reserve;
         layout.specialLinkPlan = !!policy.specialists;
         layout.audit = auditBlueprint(ctx, layout.cells, origin);
+        if (linkPlan) layout.audit.linkPlan = linkPlan;
         layout.topology = signature();
     }
     report.blueprint = layout.audit;
@@ -404,7 +527,8 @@ export function planCity(ctx) {
     }
     const lifecycle = new BuildingLifecycle(ctx);
     lifecycle.run(report);
-    ctx.construction.open(cells.filter((c) => lifecycle.allow(c)), occupied, report);
+    ctx.construction.open(cells.filter(c =>
+        (c.type !== 'link' || layout.audit.linkPlan?.status === 'planned') && lifecycle.allow(c)), occupied, report);
     lifecycle.roads(report);
     ctx.summary.planning = memory.planning = report;
 }

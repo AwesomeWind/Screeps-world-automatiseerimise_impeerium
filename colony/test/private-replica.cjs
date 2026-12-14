@@ -57,6 +57,8 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         ? require('./private-lifecycle.cjs')(server, snap, variant)
         : null;
     const linkReplan = variant === 'link-replan' ? require('./private-link-replan.cjs')(server, snap, home) : null;
+    const linkBlueprint = ['link-blueprint', 'link-blueprint-baseline'].includes(variant)
+        ? require('./private-link-blueprint.cjs')(server, snap, home, variant === 'link-blueprint') : null;
     const linkTrim = ['link-trim', 'link-auto-trim'].includes(variant)
         ? require('./private-link-trim.cjs')(server, snap, home, variant === 'link-auto-trim')
         : null;
@@ -280,6 +282,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
         await server.tick();
         if (lifecycle) await lifecycle.sample(i, bot);
         if (linkReplan) await linkReplan.sample(i, bot);
+        if (linkBlueprint) await linkBlueprint.sample(i, bot);
         if (linkTrim) await linkTrim.sample(i, bot);
         if (cleanup) await cleanup.sample(i, bot);
         // Sample both rooms in two RPCs after settlement. Static structures need no per-tick reread.
@@ -321,6 +324,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
             }
             if (lifecycle && n === home) lifecycle.events(i, JSON.parse(raw || '[]'), C, byId);
             if (linkReplan && n === home) linkReplan.events(i, JSON.parse(raw || '[]'), C, byId);
+            if (linkBlueprint && n === linkBlueprint.roomName) linkBlueprint.events(i, objects, JSON.parse(raw || '[]'), C, byId);
             if (rampartBudget && n === home) rampartBudget.events(i, JSON.parse(raw || '[]'), C, objects, byId);
             if (linkTrim && n === home) linkTrim.events(i, JSON.parse(raw || '[]'), C);
             if (cleanup && n === home) cleanup.events(JSON.parse(raw || '[]'), C);
@@ -615,6 +619,7 @@ module.exports = async function replica(server, bundle, file, ticks, variant) {
     if (taskAlert) result.taskAlert = taskAlert.finish();
     if (lifecycle) result.lifecycle = await lifecycle.finish(state);
     if (linkReplan) result.linkReplan = await linkReplan.finish(state);
+    if (linkBlueprint) result.linkBlueprint = await linkBlueprint.finish(state, metrics);
     if (rampartBudget) result.rampartBudget = rampartBudget.finish(state);
     if (linkTrim) result.linkTrim = await linkTrim.finish(state);
     if (cleanup) result.autonomousCleanup = await cleanup.finish(state);

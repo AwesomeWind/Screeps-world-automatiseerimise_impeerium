@@ -1,10 +1,11 @@
 import { amount, free, nearest, approachable, moveLocal } from './logistics.js';
 import { linkAccessCheck } from './blueprint.js';
 
-export const LINK_PLAN_REVISION = 3;
+export const LINK_PLAN_REVISION = 4;
 
 const distance = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
 const key = (p) => p.x * 50 + p.y;
+const point = ({ x, y }) => ({ x, y });
 const walkable = (s) =>
     s.structureType === 'road' ||
     s.structureType === 'container' ||
@@ -32,6 +33,10 @@ function sharedPositions(ctx, a, b) {
     return cells;
 }
 
+function distributorPositions(ctx, stock, hub, spine) {
+    return sharedPositions(ctx, stock, hub).filter(p => !spine.has(key(p)));
+}
+
 function sourceForLink(ctx, pos) {
     return ctx.sources.find((s) => distance(s.pos, pos) <= 2 && sharedPositions(ctx, s.pos, pos).length);
 }
@@ -50,7 +55,11 @@ export class EnergyLinks {
         this.routes = new Map();
         this.senders = new Map();
         if (receivers.length) {
-            const signature = [storage.id, ...links.map((l) => l.id), !!ctx.policy.specialists].join('/');
+            const layout = ctx.memory.layout;
+            const plan = layout?.audit?.linkPlan;
+            const network = ctx.memory.network;
+            const signature = [storage.id, ...links.map(l => l.id), !!ctx.policy.specialists,
+                layout?.audit?.tick, network?.audit].join('/');
             let geometry = ctx.memory.linkGeometry;
             if (geometry?.signature !== signature || Game.time - geometry.tick >= 50) {
                 // Old cities can require two different standing tiles for withdrawal and delivery.
@@ -72,11 +81,12 @@ export class EnergyLinks {
                     if (source) geometry.sources[link.id] = source.id;
                 }
                 if (hub && ctx.policy.specialists) {
-                    const point = (p) => ({ x: p.x, y: p.y });
-                    const spine = new Set(ctx.memory.network?.protectedTiles || []);
-                    const station = sharedPositions(ctx, storage.pos, hub.pos).find(
-                        (p) => !spine.has(key(p)) && reachable([[p]], [])
-                    );
+                    const spine = new Set(network?.protectedTiles || []);
+                    const futureReachable = linkAccessCheck(ctx, layout?.cells || []);
+                    const planned = plan?.hub && key(plan.hub) === key(hub.pos) ? plan.distributorStand : null;
+                    const seats = distributorPositions(ctx, storage.pos, hub.pos, spine);
+                    if (planned) seats.sort((a, b) => Number(key(b) === key(planned)) - Number(key(a) === key(planned)));
+                    const station = seats.find(p => futureReachable([[p]], []));
                     if (station) geometry.station = point(station);
                     for (const link of links) {
                         if (
@@ -136,6 +146,7 @@ export class EnergyLinks {
         } else if (from === this.controller?.id && Game.getObjectById(to)?.memory?.colony) {
             stats.controllerUsed = (stats.controllerUsed || 0) + n;
             this.ctx.memory.lastControllerLinkUse = Game.time;
+            this.ctx.memory.lastControllerLink = from;
         } else if (from === this.hub.id) {
             const m = Game.getObjectById(to)?.memory?.colony;
             if (m) m.linkLoad = n;
@@ -419,29 +430,61 @@ export class EnergyLinks {
     }
 }
 
+function distinctStands(groups) {
+    const order = groups.map((options, index) => ({ options, index }))
+        .sort((a, b) => a.options.length - b.options.length);
+    const chosen = [], used = new Set();
+    function place(i) {
+        if (i === order.length) return true;
+        const { options, index } = order[i];
+        for (const p of options) {
+            const k = key(p);
+            if (used.has(k)) continue;
+            used.add(k);
+            chosen[index] = p;
+            if (place(i + 1)) return true;
+            used.delete(k);
+        }
+        return false;
+    }
+    return place(0) ? chosen : null;
+}
+
 // Select the target network. Construction counts the actual buildings and sites separately.
-export function planEnergyLinks(ctx, cells, occupied) {
-    const stock = ctx.room.storage;
-    const limit = CONTROLLER_STRUCTURES.link?.[ctx.room.controller.level] || 0;
+export function planEnergyLinks(ctx, cells, occupied, planControllerRelay = true, options = {}) {
+    const storage = ctx.room.storage;
+    const stock = storage?.pos || (options.reserve ? options.storage : undefined);
+    const currentLimit = CONTROLLER_STRUCTURES.link?.[ctx.room.controller.level] || 0;
+    const reserve = options.reserve && (!storage || currentLimit < 2);
+    const limit = reserve ? CONTROLLER_STRUCTURES.link?.[5] || 0 : currentLimit;
     const previous = new Set(cells.filter((c) => c.type === 'link').map(key));
     for (let i = cells.length - 1; i >= 0; i--) {
         if (cells[i].type === 'link') cells.splice(i, 1);
     }
-    if (!stock || limit < 2) return;
+    if (!stock || limit < 2) return options.reserve ? { status: 'blocked', reason: 'storage_position_missing', blockers: [] } : null;
 
     const existing = [...ctx.structures, ...ctx.sites].filter((s) => s.my && s.structureType === 'link');
     const reserved = new Set([
         ...cells.filter((c) => c.type !== 'rampart').map(key),
-        ...(ctx.memory.layout?.labAccess || []),
+        ...(options.labAccess ?? ctx.memory.layout?.labAccess ?? []),
         ...(ctx.memory.lifecycle?.excluded || []).filter((c) => c.type === 'link').map(key)
     ]);
     const natural = [ctx.room.controller, ...ctx.sources, ...ctx.minerals].map((o) => o.pos);
-    const accessible = linkAccessCheck(ctx, cells);
+    const serviceTypes = new Set(['storage', 'terminal', 'container', 'lab']);
+    const services = [
+        { pos: ctx.room.controller.pos, range: 3 }, { pos: stock, range: 1 },
+        ...ctx.sources.map(source => ({ pos: source.pos, range: 1 })),
+        ...cells.filter(c => serviceTypes.has(c.type)).map(c => ({ pos: c, range: 1 })),
+        ...ctx.structures.filter(s => serviceTypes.has(s.structureType)).map(s => ({ pos: s.pos, range: 1 }))
+    ];
+    const accessible = linkAccessCheck(ctx, cells, services);
+    const spine = new Set(ctx.policy.specialists || options.reserve ? ctx.memory.network?.protectedTiles || [] : []);
     const selected = [];
     const work = [];
+    let stands = [];
     const candidateOrder = (origin) => (a, b) =>
         distance(a, origin) - distance(b, origin) ||
-        distance(a, stock.pos) - distance(b, stock.pos) ||
+        distance(a, stock) - distance(b, stock) ||
         key(a) - key(b);
     const canBuild = (p) =>
         p.x >= 2 && p.x <= 47 && p.y >= 2 && p.y <= 47 &&
@@ -450,13 +493,30 @@ export function planEnergyLinks(ctx, cells, occupied) {
         !natural.some((n) => key(n) === key(p)) &&
         !(ctx.room.getTerrain().get(p.x, p.y) & TERRAIN_MASK_WALL);
 
-    function select(origin, newRange, existingRange, workFor, preferred, deliveries = {}) {
+    function blockers(origin, radius) {
+        const result = [];
+        for (let x = origin.x - radius; x <= origin.x + radius; x++) {
+            for (let y = origin.y - radius; y <= origin.y + radius; y++) {
+                const p = { x, y }, k = key(p);
+                if (k === key(origin) || canBuild(p)) continue;
+                const built = (occupied.get(k) || []).find(t => t !== 'rampart');
+                const plan = cells.find(c => key(c) === k && c.type !== 'rampart');
+                const type = built || plan?.type || (reserved.has(k) ? 'work_position' : 'terrain');
+                result.push({ x, y, type, movable: !built && !!plan });
+            }
+        }
+        return result;
+    }
+
+    function* choices(origin, newRange, existingRange, workFor, preferred, deliveries = {}) {
         const order = candidateOrder(origin);
         const fit = (pos, reused) => {
-            if (reserved.has(key(pos))) return;
+            if (reserved.has(key(pos)) || selected.some(c => key(c) === key(pos))) return;
             const places = workFor(pos, reused);
-            if (places?.length && accessible([...work, ...places], [...selected, pos]))
-                return { pos, places, reused };
+            const choices = [];
+            if (!places?.length || !accessible([...work, ...places], [...selected, pos], choices)) return;
+            const assigned = distinctStands(choices);
+            if (assigned) return { pos, places, reused, assigned };
         };
         // Reuse a working asset, then a compatible site, before choosing a fresh tile.
         const installed = existing
@@ -469,7 +529,7 @@ export function planEnergyLinks(ctx, cells, occupied) {
             );
         for (const s of installed) {
             const choice = fit(s.pos, true);
-            if (choice) return choice;
+            if (choice) yield choice;
         }
         const spots = [];
         for (let x = origin.x - newRange; x <= origin.x + newRange; x++) {
@@ -483,43 +543,64 @@ export function planEnergyLinks(ctx, cells, occupied) {
         );
         for (const p of ranked) {
             const choice = fit(p, false);
-            if (choice) return choice;
+            if (choice) yield choice;
         }
     }
 
-    function add({ pos, places }) {
+    function add({ pos, places, assigned }) {
         selected.push({ type: 'link', x: pos.x, y: pos.y });
-        reserved.add(key(pos));
         work.push(...places);
+        stands = assigned;
     }
 
     const live = ctx.links;
-    const hub = select(stock.pos, 1, 1, (p, reused) => {
-        const shared = sharedPositions(ctx, stock.pos, p);
+    const hubs = choices(stock, 1, 1, (p, reused) => {
+        const shared = distributorPositions(ctx, stock, p, spine);
         if (accessible([shared], [p])) return [shared];
         // Compatible legacy hubs can have separate accessible tiles for each structure.
-        if (reused) return [sharedPositions(ctx, stock.pos, stock.pos), sharedPositions(ctx, p, p)];
+        if (reused) return [sharedPositions(ctx, stock, stock), sharedPositions(ctx, p, p)];
     }, live?.hub?.id);
-    if (!hub) return;
-    add(hub);
-
-    const sources = [...ctx.sources].sort((a, b) => distance(b.pos, stock.pos) - distance(a.pos, stock.pos));
+    const sources = [...ctx.sources].sort((a, b) => distance(b.pos, stock) - distance(a.pos, stock));
     const delivered = ctx.flow?.state?.lastWindow?.links;
     const sentByLink = delivered?.hub === live?.hub?.id ? delivered?.sentByLink : undefined;
-    for (const source of sources) {
-        if (selected.length >= limit) break;
-        const sender = select(source.pos, 2, 2, (p) => {
-            if (distance(p, stock.pos) > 1 && sourceForLink(ctx, p) === source)
-                return [sharedPositions(ctx, source.pos, p)];
-        }, live?.routes?.get(source.id)?.[0]?.id, sentByLink);
-        if (sender) add(sender);
-    }
+    let foundHub = false, legacyHub;
+    for (const hub of hubs) {
+        foundHub = true;
+        if (hub.reused) legacyHub ??= hub.pos;
+        add(hub);
+        const senders = [];
+        for (const source of sources) {
+            if (selected.length >= limit) break;
+            const sender = choices(source.pos, 2, 2, p => {
+                if (distance(p, stock) > 1 && sourceForLink(ctx, p) === source)
+                    return [sharedPositions(ctx, source.pos, p)];
+            }, live?.routes?.get(source.id)?.[0]?.id, sentByLink).next().value;
+            if (!sender) continue;
+            senders.push({ source: source.id, link: point(sender.pos), seat: work.length });
+            add(sender);
+        }
+        if (!senders.length) {
+            selected.length = 0;
+            work.length = 0;
+            continue;
+        }
 
-    if (ctx.policy.specialists && selected.length === sources.length + 1 && selected.length < limit) {
-        const relay = select(ctx.room.controller.pos, 1, 4, (p) => {
-            if (distance(p, stock.pos) > 1 && !sourceForLink(ctx, p)) return [controllerPositions(ctx, p)];
-        }, live?.controller?.id);
-        if (relay) add(relay);
+        if (planControllerRelay && ctx.policy.specialists && selected.length === sources.length + 1 && selected.length < limit) {
+            const relay = choices(ctx.room.controller.pos, 1, 4, p => {
+                if (distance(p, stock) > 1 && !sourceForLink(ctx, p)) return [controllerPositions(ctx, p)];
+            }, live?.controller?.id).next().value;
+            if (relay) add(relay);
+        }
+        cells.push(...selected);
+        return {
+            status: reserve ? 'reserved' : 'planned', hub: point(hub.pos),
+            distributorStand: hub.places.length === 1 ? point(stands[0]) : undefined,
+            sources: senders.map(({ source, link, seat }) => ({ source, link, minerStand: point(stands[seat]) }))
+        };
     }
-    if (hub.reused || selected.length > 1) cells.push(...selected);
+    if (legacyHub) cells.push({ type: 'link', ...point(legacyHub) });
+    if (foundHub) return { status: 'blocked', reason: 'source_link_unreachable', blockers: sources.flatMap(source => blockers(source.pos, 2)) };
+    const conflicts = blockers(stock, 1);
+    return { status: 'blocked', reason: conflicts.length === 8 ? 'warehouse_link_conflict' : 'warehouse_stand_unreachable',
+        blockers: conflicts };
 }

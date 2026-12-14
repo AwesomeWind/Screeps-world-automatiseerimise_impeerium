@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#151829">
+    <title>Colony 帝国指挥台</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="/theme.css">
+</head>
+<body>
+    <div class="shell">
+        <aside class="sidebar">
+            <a href="#overview" class="brand">
+                <span class="brand-mark" aria-hidden="true">C</span>
+                <span><strong>Colony</strong><small>帝国指挥台</small></span>
+            </a>
+            <nav class="navigation" aria-label="工作台">
+                <a href="#overview" data-nav="overview"><span class="nav-icon" aria-hidden="true">◫</span>总览</a>
+                <a href="#rooms" data-nav="rooms"><span class="nav-icon" aria-hidden="true">⌗</span>房间</a>
+                <a href="#earnings" data-nav="earnings"><span class="nav-icon" aria-hidden="true">↗</span>收益</a>
+                <a href="#strategy" data-nav="strategy"><span class="nav-icon" aria-hidden="true">≡</span>策略</a>
+            </nav>
+            <div class="sidebar-foot">
+                <strong id="side-shard">Screeps World</strong>
+                <small id="side-status">正在连接</small>
+            </div>
+        </aside>
+        <div class="workspace">
+            <header class="topbar">
+                <div class="crumb"><span>帝国指挥台</span><span class="crumb-divider">/</span><strong id="breadcrumb">总览</strong></div>
+                <div class="top-controls">
+                    <div class="connection"><span class="live-dot" id="live-dot"></span><span id="connection-text">正在连接</span></div>
+                    <label class="sr-only" for="shard">分片</label>
+                    <select id="shard" aria-label="分片" disabled><option>…</option></select>
+                    <button class="icon-button" id="refresh" title="刷新" aria-label="刷新"><span aria-hidden="true">↻</span></button>
+                </div>
+            </header>
+            <main id="view" class="content" aria-busy="true">
+                <div class="empty-page"><h1>帝国总览</h1><p>正在读取房间和策略。</p></div>
+            </main>
+        </div>
+    </div>
+    <dialog id="policy-dialog">
+        <form id="policy-form" class="dialog-content">
+            <header class="dialog-header">
+                <div><p class="dialog-context">帝国策略</p><h2 id="edit-title">调整策略</h2></div>
+                <button type="button" class="icon-button" id="close-policy" aria-label="关闭">×</button>
+            </header>
+            <p id="edit-description"></p>
+            <div id="edit-input"></div>
+            <div id="edit-preview" hidden></div>
+            <p id="edit-message" class="form-message" role="status"></p>
+            <footer class="dialog-footer">
+                <button type="button" class="button secondary" id="cancel-policy">取消</button>
+                <button type="submit" class="button primary" id="submit-policy">预览变更</button>
+            </footer>
+        </form>
+    </dialog>
+    <div class="toast" id="toast" role="status" hidden></div>
+    <script type="module" src="/app.mjs"></script>
+</body>
+</html>

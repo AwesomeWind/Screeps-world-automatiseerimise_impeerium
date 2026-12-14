@@ -69,4 +69,58 @@ units.push(miner);
 r.controller.level = 3;
 ctx = context();
 assert.equal(ctx.summary.progression?.worker, undefined, 'release the assignment for the missing first tower');
+
+reset();
+Game.time = 500;
+CONTROLLER_STRUCTURES.link = { 5: 2 };
+const linked = room('W49N42', 5);
+linked.controller.pos = new Position(39, 39, linked.name);
+structure(linked, 'spawn', { energy: 300 }, 29, 28);
+structure(linked, 'tower', { energy: 1000 }, 28, 28).store = store({ energy: 1000 }, 1000);
+for (let i = 0; i < 5; i++)
+    structure(linked, 'extension', {}, 25 + i, 26).store = store({ energy: 50 }, 50);
+const warehouse = structure(linked, 'storage', { energy: 80000 }, 30, 30);
+const receiver = structure(linked, 'link', {}, 30, 29);
+structure(linked, 'link', {}, 21, 20);
+const localSource = linked.find(FIND_SOURCES)[0];
+localSource.energyCapacity = 3000;
+const linkedRole = (name, role, parts) => creep(linked, name, parts, { colony: { role, home: linked.name } });
+const linkedMiner = linkedRole('linked-miner', 'miner', [WORK, CARRY, MOVE]);
+linkedMiner.memory.colony.source = localSource.id;
+const distributor = linkedRole('warehouse-distributor', 'distributor', [CARRY, MOVE]);
+const upgrader = linkedRole('stationed-upgrader', 'worker', [WORK, WORK, CARRY, MOVE]);
+upgrader.pos = new Position(38, 38, linked.name);
+const planner = linkedRole('second-worker', 'worker', [WORK, CARRY, MOVE]);
+const linkMemory = { healthySince: 450, surplusSince: 450, lastLinkStorage: Game.time };
+const linkedPolicy = { workers: 2, buildSites: 3, reserveEnergy: 12000, specialists: true };
+const linkedMembers = [linkedMiner, distributor, upgrader, planner];
+const linkedContext = () => new RoomEconomy(linked, linkedMembers, linkedPolicy, linkMemory, true);
+let served = linkedContext();
+distributor.pos = served.links.station;
+linkMemory.distributionProof = { hub: receiver.id, creep: distributor.id, tick: Game.time };
+served.flow.state.lastWindow = { links: { hub: receiver.id, sent: { [localSource.id]: 3000 }, received: 2910, stored: 2910 } };
+served = linkedContext();
+assert.ok(served.links.proven(localSource) && served.links.distributorProven());
+served.planPopulation();
+assert.equal(served.summary.specialists.groundHaulers, 1, 'mine and warehouse Links still need a controller feeder');
+
+const shuttle = linkedRole('controller-feeder', 'hauler', [CARRY, CARRY, MOVE, MOVE]);
+linkedMembers.push(shuttle);
+shuttle.pos = new Position(29, 30, linked.name);
+served = linkedContext();
+assert.equal(served.summary.progression.feeder, shuttle.name);
+served.hauler(shuttle);
+assert.equal(shuttle.intent?.action, 'withdraw');
+assert.equal(shuttle.intent.args[0], warehouse, 'the controller feeder draws from the proven warehouse intake');
+
+linked.controller.level = 6;
+structure(linked, 'terminal', {}, 32, 28);
+linkMemory.productionBatch = { active: { id: linked.name + '/batch' } };
+const producing = new RoomEconomy(linked, linkedMembers, {
+    ...linkedPolicy, industry: true, trade: true, productionMode: 'active'
+}, linkMemory, true);
+producing.planPopulation();
+assert.equal(producing.summary.specialists.groundHaulers, 2, 'production freight can run alongside the controller feeder');
+assert.ok(producing.population.queue.some(request => request.reason === 'production_batch_transport'));
+
 console.log('PASS stationary RCL2 upgrade, advance supply and withdrawal of assignment');

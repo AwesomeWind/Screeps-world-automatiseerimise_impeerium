@@ -299,8 +299,12 @@ export class Construction {
             .sort((a, b) => a.rank - b.rank);
         for (const { c, rank } of ranked) {
             const allowed = CONTROLLER_STRUCTURES[c.type]?.[room.controller.level] || 0;
-            if ((counts[c.type] || 0) >= allowed) continue;
             const k = tile(c.x, c.y);
+            if ((counts[c.type] || 0) >= allowed) {
+                if (c.type === 'link' && allowed && !occupied.get(k)?.includes(c.type))
+                    report.construction.linkHold ||= 'link_quota';
+                continue;
+            }
             const unlock = c.type === 'lab' && rank === reactionLabRank;
             if (c.type === 'lab' && labOpen && (!unlock || unlockOpen)) continue;
             if (c.type === 'road' && (!ctx.residents('worker').length || (!managed && ordinaryRoadOpen)))
@@ -342,6 +346,7 @@ export class Construction {
                     : undefined;
             if (report.placed + ctx.sites.length >= limit) {
                 report.construction.waitingForSlot ||= { type: c.type, x: c.x, y: c.y, rank, reason };
+                if (c.type === 'link') report.construction.linkHold ||= 'site_limit';
                 continue;
             }
             const code = room.createConstructionSite(c.x, c.y, c.type);
@@ -359,7 +364,10 @@ export class Construction {
                 siteTiles.add(k);
                 counts[c.type] = (counts[c.type] || 0) + 1;
                 report.placed++;
-            } else if (code === -8) break;
+            } else if (code === -8) {
+                if (c.type === 'link') report.construction.linkHold ||= 'site_limit';
+                break;
+            }
         }
     }
 }
